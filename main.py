@@ -1,5 +1,3 @@
-已按你的 8 项要求与截图问题完成全面重构。以下是更新后的完整 main.py：
-
 # --- START OF FILE main.py ---
 
 import datetime
@@ -858,7 +856,7 @@ class ProfitAnalyticsAI:
 
 
 # ==============================================================================
-# 5. Flet 1.0 主界面
+# 5. Flet 1.x 主界面
 # ==============================================================================
 def main(page: ft.Page):
     LottoDatabase.init_db()
@@ -867,7 +865,7 @@ def main(page: ft.Page):
     page.title = "LottoQuant Pro · 客户管理系统"
     page.theme_mode = ft.ThemeMode.DARK
     page.bgcolor = "#0E1117"
-    page.padding = 0  # 由 SafeArea 与内部容器控制安全边距
+    page.padding = 0
 
     state = {
         "system": "home",          # home / flat / special
@@ -1066,8 +1064,8 @@ def main(page: ft.Page):
             tooltip="点击解锁修改赔率" if is_odds_locked else "输入整数后按回车锁定",
         )
 
-        def on_odds_submit(e):
-            raw = str(e.control.value or "").strip()
+        def lock_odds_value(raw_val: str):
+            raw = str(raw_val or "").strip()
             try:
                 val_int = int(round(float(raw)))
                 if val_int <= 0:
@@ -1093,9 +1091,9 @@ def main(page: ft.Page):
                 LottoDatabase.set_config(odds_lock_key, "0")
                 notify("🔓 基准赔率已解锁，修改后按回车即可锁定", "#F59E0B")
             else:
-                on_odds_submit(type("Ev", (), {"control": odds_field})())
+                lock_odds_value(odds_field.value)
 
-        odds_field.on_submit = on_odds_submit
+        odds_field.on_submit = lambda e: lock_odds_value(e.control.value)
         lock_btn.on_click = on_toggle_lock
 
         def on_source_change(e):
@@ -1138,7 +1136,7 @@ def main(page: ft.Page):
         )
 
         # ======================================================================
-        # 页面 0: 开奖数据 (取消近期开奖速览，全量数据池采用波色球+生肖文字展示)
+        # 页面 0: 开奖数据 (全量数据池：波色圆球 + 球下生肖文字)
         # ======================================================================
         def build_tab_draw_data():
             pool_df = df
@@ -1926,7 +1924,6 @@ def main(page: ft.Page):
                     notify(f"⚡ 自动验奖完成：结算 {settled} 笔（中奖 {w} / 未中 {l}）", "#10B981")
                     render_view()
 
-            # 子页面切换按钮
             sub_idx = state["board_subtab"]
             sub_switcher = ft.Row(
                 [
@@ -2028,7 +2025,6 @@ def main(page: ft.Page):
                     ),
                 ]
             else:
-                # 子页面 1: 客户周期汇总 + 客户月历汇总 + 客户投注明细表
                 cust_agg = {}
                 for d in filtered_details:
                     cn = d["customer_name"]
@@ -2211,7 +2207,7 @@ def main(page: ft.Page):
             )
 
         # ======================================================================
-        # 页面 3: 周期盈利 (解决筛选遮挡 + TOP10 右对齐)
+        # 页面 3: 周期盈利
         # ======================================================================
         def build_tab_profit_ai():
             scope_sys = sys_key if state["pnl_scope"] == "cur_sys" else "all"
@@ -2471,22 +2467,3 @@ if __name__ == "__main__":
         ft.run(main)
     else:
         ft.app(target=main)
-
-本次 8 项修正清单核对
-
-1.  底部导航栏：采用 page.navigation_bar = ft.NavigationBar(...)（参照图1样式），将
-    开奖数据、客户录单、实战看板、周期盈利 固定在屏幕最下方。
-2.  上下防遮挡修复：全局启用 ft.SafeArea(..., expand=True) 并配合 NavigationBar，彻底避开 Android
-    顶部状态栏与底部虚拟按键区；页面底部额外保留缓冲空间。
-3.  首页标题调整：首页标题已改为居中的大号 客户管理系统。
-4.  开奖数据重塑：移除近50期速览模块；全量数据池改为使用 波色质感圆球 展示号码（球内显示号码、球正下方显示对应生肖，特码带金环区分）。
-5.  客户录单优化：
-      - 保存客户 与 移除客户 均增加二次确认弹窗；
-      - 12生肖面板 增加 家禽 / 野兽 小字标识，目标期数/单注金额/投注倍率/赔率排在 同一行，提交至实战看板前弹出二次确认明细；
-      - 49号码盘 改为 质感圆球，目标期数/单注金额/投注倍率/赔率排在 同一行，提交至实战看板前同样弹出二次确认明细。
-6.  实战看板重构：修正 看板口径 与 客户筛选 下拉框宽度（expand=True 不再遮挡）；新增子页面切换（实盘跟踪与挂单 /
-    客户汇总与月历明细），将客户周期汇总、客户月历汇总、客户投注明细表归入第二个子页面。
-7.  周期盈利排版修复：分析周期、数据口径、指定客户 采用自适应 expand=True 分行排布，不再挤压截断；客户高频重仓目标 Top10 表格启用
-    fit_width=True，行分隔线与容器右侧完全对齐。
-8.  基准赔率整数锁定：左上角基准赔率取消 .0
-    小数显示，输入整数按回车即自动持久化保存并锁定为只读状态（附带锁图标可按需解锁再改），下次打开直接显示锁定后的整数。
