@@ -858,7 +858,7 @@ class ProfitAnalyticsAI:
 
 
 # ==============================================================================
-# 5. Flet 1.x 主界面 (无首页直达工作台 · 纯特码客户管理系统)
+# 5. Flet 1.x 主界面
 # ==============================================================================
 def main(page: ft.Page):
     LottoDatabase.init_db()
@@ -916,11 +916,33 @@ def main(page: ft.Page):
 
         dlg = ft.AlertDialog(
             modal=True,
+            scrollable=True,
+            inset_padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            title_padding=ft.Padding.only(left=16, top=14, right=16, bottom=6),
+            content_padding=ft.Padding.only(left=16, top=4, right=16, bottom=10),
+            actions_padding=ft.Padding.only(left=16, top=0, right=16, bottom=12),
             title=ft.Text(title, size=16, weight=ft.FontWeight.BOLD),
             content=content_ctrl if isinstance(content_ctrl, ft.Control) else ft.Text(str(content_ctrl), size=13),
             actions=[
-                ft.Button("取消", bgcolor="#374151", color="white", on_click=lambda _: close_dialog(dlg)),
-                ft.Button(confirm_text, bgcolor=confirm_color, color="white", on_click=_do),
+                ft.Row(
+                    [
+                        ft.Button(
+                            content=ft.Text("取消", size=12, color="white", max_lines=1),
+                            bgcolor="#374151",
+                            height=38,
+                            expand=True,
+                            on_click=lambda _: close_dialog(dlg),
+                        ),
+                        ft.Button(
+                            content=ft.Text(confirm_text, size=12, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
+                            bgcolor=confirm_color,
+                            height=38,
+                            expand=True,
+                            on_click=_do,
+                        ),
+                    ],
+                    spacing=8,
+                )
             ],
         )
         open_dialog(dlg)
@@ -981,6 +1003,7 @@ def main(page: ft.Page):
             text_size=13,
             content_padding=4,
             read_only=is_odds_locked,
+            keyboard_type=ft.KeyboardType.NUMBER,
         )
 
         lock_btn = ft.IconButton(
@@ -1303,10 +1326,10 @@ def main(page: ft.Page):
 
             # ---------- 12生肖投注选择面板 (按对应号码个数计投) ----------
             zod_num_map = get_zodiac_num_map()
-            zod_period_tf = ft.TextField(value=str(default_next_period), height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER)
-            zod_amt_tf = ft.TextField(value="10", height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER)
-            zod_mult_tf = ft.TextField(value="1", height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER)
-            zod_odds_tf = ft.TextField(value=str(cur_odds_int), height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER)
+            zod_period_tf = ft.TextField(value=str(default_next_period), height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER, keyboard_type=ft.KeyboardType.NUMBER)
+            zod_amt_tf = ft.TextField(value="10", height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER, keyboard_type=ft.KeyboardType.NUMBER)
+            zod_mult_tf = ft.TextField(value="1", height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER, keyboard_type=ft.KeyboardType.NUMBER)
+            zod_odds_tf = ft.TextField(value=str(cur_odds_int), height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER, keyboard_type=ft.KeyboardType.NUMBER)
             zod_summary = ft.Text("", size=12, color="#FBBF24", weight=ft.FontWeight.BOLD)
 
             zod_tile_refs = {}
@@ -1484,10 +1507,10 @@ def main(page: ft.Page):
             )
 
             # ---------- 49个号码盘 (质感圆球) ----------
-            num_period_tf = ft.TextField(value=str(default_next_period), height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER)
-            num_amt_tf = ft.TextField(value="50", height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER)
-            num_mult_tf = ft.TextField(value="1", height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER)
-            num_odds_tf = ft.TextField(value=str(cur_odds_int), height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER)
+            num_period_tf = ft.TextField(value=str(default_next_period), height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER, keyboard_type=ft.KeyboardType.NUMBER)
+            num_amt_tf = ft.TextField(value="50", height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER, keyboard_type=ft.KeyboardType.NUMBER)
+            num_mult_tf = ft.TextField(value="1", height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER, keyboard_type=ft.KeyboardType.NUMBER)
+            num_odds_tf = ft.TextField(value=str(cur_odds_int), height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER, keyboard_type=ft.KeyboardType.NUMBER)
             num_summary = ft.Text("", size=12, color="#10B981", weight=ft.FontWeight.BOLD)
 
             num_tile_refs = {}
@@ -1716,10 +1739,10 @@ def main(page: ft.Page):
                 suggested_mult = round(prev_mult * 2, 2)
                 suggested_period = max(default_next_period, int(last_d["target_period"]) + 1)
 
-                prd_tf = ft.TextField(value=str(suggested_period), height=38, text_size=13, content_padding=6)
-                mult_tf = ft.TextField(value=f"{suggested_mult:g}", height=38, text_size=13, content_padding=6, border_color="#F59E0B")
-                amt_tf = ft.TextField(value=f"{float(task['base_amount']):g}", height=38, text_size=13, content_padding=6)
-                ods_tf = ft.TextField(value=f"{float(task['odds']):g}", height=38, text_size=13, content_padding=6)
+                prd_tf = ft.TextField(value=str(suggested_period), height=38, text_size=13, content_padding=6, keyboard_type=ft.KeyboardType.NUMBER)
+                mult_tf = ft.TextField(value=f"{suggested_mult:g}", height=38, text_size=13, content_padding=6, border_color="#F59E0B", keyboard_type=ft.KeyboardType.NUMBER)
+                amt_tf = ft.TextField(value=f"{float(task['base_amount']):g}", height=38, text_size=13, content_padding=6, keyboard_type=ft.KeyboardType.NUMBER)
+                ods_tf = ft.TextField(value=f"{float(task['odds']):g}", height=38, text_size=13, content_padding=6, keyboard_type=ft.KeyboardType.NUMBER)
                 calc_preview = ft.Text("", size=12, color="#10B981", weight=ft.FontWeight.BOLD)
 
                 def update_calc(_=None):
@@ -1769,37 +1792,62 @@ def main(page: ft.Page):
 
                 dlg = ft.AlertDialog(
                     modal=True,
-                    title=ft.Text(f"追号确认 · 第 {int(task['current_stage'])+1} 期下注", size=16, weight=ft.FontWeight.BOLD),
+                    scrollable=True,
+                    inset_padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+                    title_padding=ft.Padding.only(left=16, top=12, right=16, bottom=4),
+                    content_padding=ft.Padding.only(left=16, top=4, right=16, bottom=8),
+                    actions_padding=ft.Padding.only(left=16, top=0, right=16, bottom=12),
+                    title=ft.Text(f"追号确认 · 第 {int(task['current_stage'])+1} 期下注", size=15, weight=ft.FontWeight.BOLD),
                     content=ft.Column(
                         [
-                            ft.Text(f"单号 #{task['id']} | 客户: {task['customer_name']} | {cat_lbl}", size=13, color="#60A5FA", weight=ft.FontWeight.BOLD),
-                            ft.Text(f"投注内容: {targets_txt}（共 {task['unit_count']} 码）", size=12),
+                            ft.Text(f"#{task['id']} | {task['customer_name']} | {cat_lbl} | {targets_txt}", size=12, color="#60A5FA", weight=ft.FontWeight.BOLD),
                             ft.Text(
-                                f"上期状态: 第{task['current_stage']}期(第{last_d['target_period']}期) 未中奖 | 上期倍率 {prev_mult:g}x | 累计沉没成本 {float(task['total_cost']):,.0f} 元",
-                                size=12,
+                                f"第{task['current_stage']}期({last_d['target_period']})未中 · {prev_mult:g}x · 已投 {float(task['total_cost']):,.0f} 元",
+                                size=11,
                                 color="#EF4444",
                             ),
-                            ft.Divider(color="#374151"),
                             ft.Row([make_labeled_control("下期期数", prd_tf), make_labeled_control("修正投注倍率", mult_tf)], spacing=8),
                             ft.Row([make_labeled_control("单码金额", amt_tf), make_labeled_control("赔率", ods_tf)], spacing=8),
-                            ft.Container(content=calc_preview, bgcolor="#111827", padding=10, border_radius=8),
+                            ft.Container(content=calc_preview, bgcolor="#111827", padding=8, border_radius=8),
                         ],
                         tight=True,
-                        spacing=8,
-                        width=360,
+                        spacing=6,
                     ),
                     actions=[
-                        ft.Button("终止追号", bgcolor="#6B7280", color="white", on_click=on_stop_chase),
-                        ft.Button("取消", bgcolor="#374151", color="white", on_click=lambda _: close_dialog(dlg)),
-                        ft.Button("✅ 确认下期投注", bgcolor="#10B981", color="white", on_click=on_confirm_next),
+                        ft.Row(
+                            [
+                                ft.Button(
+                                    content=ft.Text("终止追号", size=12, color="white", max_lines=1),
+                                    bgcolor="#6B7280",
+                                    height=38,
+                                    expand=True,
+                                    on_click=on_stop_chase,
+                                ),
+                                ft.Button(
+                                    content=ft.Text("取消", size=12, color="white", max_lines=1),
+                                    bgcolor="#374151",
+                                    height=38,
+                                    expand=True,
+                                    on_click=lambda _: close_dialog(dlg),
+                                ),
+                                ft.Button(
+                                    content=ft.Text("✅ 确认下期", size=12, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
+                                    bgcolor="#10B981",
+                                    height=38,
+                                    expand=True,
+                                    on_click=on_confirm_next,
+                                ),
+                            ],
+                            spacing=6,
+                        )
                     ],
                 )
                 open_dialog(dlg)
             else:
-                prd_tf = ft.TextField(value=str(last_d["target_period"]), height=38, text_size=13, content_padding=6)
-                mult_tf = ft.TextField(value=f"{float(last_d['multiplier']):g}", height=38, text_size=13, content_padding=6, border_color="#F59E0B")
-                amt_tf = ft.TextField(value=f"{float(last_d['base_amount']):g}", height=38, text_size=13, content_padding=6)
-                ods_tf = ft.TextField(value=f"{float(last_d['odds']):g}", height=38, text_size=13, content_padding=6)
+                prd_tf = ft.TextField(value=str(last_d["target_period"]), height=38, text_size=13, content_padding=6, keyboard_type=ft.KeyboardType.NUMBER)
+                mult_tf = ft.TextField(value=f"{float(last_d['multiplier']):g}", height=38, text_size=13, content_padding=6, border_color="#F59E0B", keyboard_type=ft.KeyboardType.NUMBER)
+                amt_tf = ft.TextField(value=f"{float(last_d['base_amount']):g}", height=38, text_size=13, content_padding=6, keyboard_type=ft.KeyboardType.NUMBER)
+                ods_tf = ft.TextField(value=f"{float(last_d['odds']):g}", height=38, text_size=13, content_padding=6, keyboard_type=ft.KeyboardType.NUMBER)
                 calc_preview = ft.Text("", size=12, color="#10B981", weight=ft.FontWeight.BOLD)
 
                 prev_sunk = max(0.0, float(task["total_cost"]) - float(last_d["total_stake"]))
@@ -1851,24 +1899,43 @@ def main(page: ft.Page):
 
                 dlg = ft.AlertDialog(
                     modal=True,
-                    title=ft.Text(f"挂单任务确认 · #{task['id']}", size=16, weight=ft.FontWeight.BOLD),
+                    scrollable=True,
+                    inset_padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+                    title_padding=ft.Padding.only(left=16, top=12, right=16, bottom=4),
+                    content_padding=ft.Padding.only(left=16, top=4, right=16, bottom=8),
+                    actions_padding=ft.Padding.only(left=16, top=0, right=16, bottom=12),
+                    title=ft.Text(f"挂单任务确认 · #{task['id']}", size=15, weight=ft.FontWeight.BOLD),
                     content=ft.Column(
                         [
-                            ft.Text(f"客户: {task['customer_name']} | {cat_lbl} | 第{last_d['stage_no']}期", size=13, color="#60A5FA", weight=ft.FontWeight.BOLD),
-                            ft.Text(f"投注内容: {targets_txt}（{task['unit_count']}码）", size=12),
-                            ft.Text(stage_note, size=12, color="#FBBF24"),
-                            ft.Divider(color="#374151"),
+                            ft.Text(f"{task['customer_name']} | {cat_lbl} | 第{last_d['stage_no']}期 | {targets_txt}", size=12, color="#60A5FA", weight=ft.FontWeight.BOLD),
+                            ft.Text(stage_note, size=11, color="#FBBF24"),
                             ft.Row([make_labeled_control("当期期数", prd_tf), make_labeled_control("修正倍率", mult_tf)], spacing=8),
                             ft.Row([make_labeled_control("单码金额", amt_tf), make_labeled_control("赔率", ods_tf)], spacing=8),
-                            ft.Container(content=calc_preview, bgcolor="#111827", padding=10, border_radius=8),
+                            ft.Container(content=calc_preview, bgcolor="#111827", padding=8, border_radius=8),
                         ],
                         tight=True,
-                        spacing=8,
-                        width=360,
+                        spacing=6,
                     ),
                     actions=[
-                        ft.Button("关闭", bgcolor="#374151", color="white", on_click=lambda _: close_dialog(dlg)),
-                        ft.Button("保存倍率修改", bgcolor="#10B981", color="white", on_click=on_save_edit),
+                        ft.Row(
+                            [
+                                ft.Button(
+                                    content=ft.Text("关闭", size=12, color="white", max_lines=1),
+                                    bgcolor="#374151",
+                                    height=38,
+                                    expand=True,
+                                    on_click=lambda _: close_dialog(dlg),
+                                ),
+                                ft.Button(
+                                    content=ft.Text("保存倍率修改", size=12, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
+                                    bgcolor="#10B981",
+                                    height=38,
+                                    expand=True,
+                                    on_click=on_save_edit,
+                                ),
+                            ],
+                            spacing=8,
+                        )
                     ],
                 )
                 open_dialog(dlg)
