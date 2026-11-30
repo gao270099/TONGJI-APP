@@ -623,7 +623,6 @@ class LedgerDatabase:
         if last["status"] == "pending":
             new_status = "active_pending"
         elif last["status"] == "won":
-            # 已中奖后进入待归档状态；若已归档则保持归档状态
             new_status = cur_status if cur_status in ("won_closed", "won_archived") else "won_pending_archive"
         elif cur_status != "stopped_closed":
             new_status = "awaiting_confirm"
@@ -781,6 +780,20 @@ class LedgerDatabase:
             conn.commit()
 
     @staticmethod
+    def delete_tasks_by_ids(task_ids: list) -> int:
+        ids = [int(x) for x in task_ids]
+        if not ids:
+            return 0
+        with LedgerDatabase._conn() as conn:
+            for i in range(0, len(ids), 400):
+                chunk = ids[i : i + 400]
+                q = ",".join("?" for _ in chunk)
+                conn.execute(f"DELETE FROM bet_details WHERE task_id IN ({q})", chunk)
+                conn.execute(f"DELETE FROM bet_tasks WHERE id IN ({q})", chunk)
+            conn.commit()
+        return len(ids)
+
+    @staticmethod
     def delete_detail(detail_id: int):
         with LedgerDatabase._conn() as conn:
             row = conn.execute("SELECT task_id FROM bet_details WHERE id = ?", (detail_id,)).fetchone()
@@ -790,6 +803,25 @@ class LedgerDatabase:
             conn.execute("DELETE FROM bet_details WHERE id = ?", (detail_id,))
             LedgerDatabase._recalc_task(conn, task_id)
             conn.commit()
+
+    @staticmethod
+    def delete_details_by_ids(detail_ids: list) -> int:
+        ids = [int(x) for x in detail_ids]
+        if not ids:
+            return 0
+        with LedgerDatabase._conn() as conn:
+            touched_tasks = set()
+            for i in range(0, len(ids), 400):
+                chunk = ids[i : i + 400]
+                q = ",".join("?" for _ in chunk)
+                rows = conn.execute(f"SELECT DISTINCT task_id FROM bet_details WHERE id IN ({q})", chunk).fetchall()
+                for r in rows:
+                    touched_tasks.add(int(r["task_id"]))
+                conn.execute(f"DELETE FROM bet_details WHERE id IN ({q})", chunk)
+            for tid in touched_tasks:
+                LedgerDatabase._recalc_task(conn, tid)
+            conn.commit()
+        return len(ids)
 
     @staticmethod
     def auto_settle_pending(lottery_type: str, df) -> tuple:
@@ -947,7 +979,42 @@ def make_kpi_card(title: str, value: str, sub: str = "", accent: str = "#60A5FA"
     )
 
 
-def make_section_header(title: str, accent: str = "#60A5FA", right_badge: str = ""):
+def make_clear_pill(on_click_fn, disabled: bool = False):
+    """紧凑的一键清除操作徽章按钮"""
+    fg = "#FCA5A5" if not disabled else "#64748B"
+    return ft.Container(
+        content=ft.Row(
+            [
+                ft.Icon(ft.Icons.DELETE_SWEEP_OUTLINED, size=13, color=fg),
+                ft.Text("一键清除", size=11, weight=ft.FontWeight.BOLD, color=fg, max_lines=1),
+            ],
+            spacing=3,
+            tight=True,
+        ),
+        bgcolor="#450A0A" if not disabled else "#1E293B",
+        border=ft.Border.all(1, "#991B1B" if not disabled else "#334155"),
+        border_radius=8,
+        padding=ft.Padding.symmetric(horizontal=8, vertical=4),
+        on_click=None if disabled else on_click_fn,
+        ink=not disabled,
+    )
+
+
+def make_section_header(title: str, accent: str = "#60A5FA", right_badge: str = "", right_action: ft.Control = None):
+    right_items = []
+    if right_badge:
+        right_items.append(
+            ft.Container(
+                content=ft.Text(right_badge, size=11, color="#CBD5E1", weight=ft.FontWeight.BOLD),
+                bgcolor="#1E293B",
+                border=ft.Border.all(1, "#334155"),
+                border_radius=12,
+                padding=ft.Padding.symmetric(horizontal=8, vertical=2),
+            )
+        )
+    if right_action is not None:
+        right_items.append(right_action)
+
     items = [
         ft.Row(
             [
@@ -957,17 +1024,9 @@ def make_section_header(title: str, accent: str = "#60A5FA", right_badge: str = 
             spacing=8,
         )
     ]
-    if right_badge:
-        items.append(
-            ft.Container(
-                content=ft.Text(right_badge, size=11, color="#CBD5E1", weight=ft.FontWeight.BOLD),
-                bgcolor="#1E293B",
-                border=ft.Border.all(1, "#334155"),
-                border_radius=12,
-                padding=ft.Padding.symmetric(horizontal=9, vertical=2),
-            )
-        )
-    return ft.Row(items, alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
+    if right_items:
+        items.append(ft.Row(right_items, spacing=6, tight=True))
+    return ft.Row(items, alignment=ft.MainAxisAlignment.SPACE_BETWEEN, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
 
 def make_status_pill(text: str, fg: str, bg: str):
@@ -2273,6 +2332,7 @@ def main(page: ft.Page):
 
         def build_tab_live_board():
             scope_lot = state["source"] if state["board_scope"] == "cur_lot" else "all"
+            scope_lbl = "当前彩种" if state["board_scope"] == "cur_lot" else "全彩种(澳+港)"
 
             all_details = LedgerDatabase.get_details(lottery_type=scope_lot)
             all_tasks = LedgerDatabase.get_tasks(lottery_type=scope_lot)
@@ -2348,6 +2408,54 @@ def main(page: ft.Page):
                     "确认删除",
                     "#DC2626",
                     lambda: (LedgerDatabase.delete_task(int(t["id"])), notify(f"已删除追号任务 #{t['id']}", "#F59E0B"), render_view()),
+                )
+
+            def confirm_batch_clear_tasks(task_list: list, sec_title: str):
+                if not task_list:
+                    return
+                total_c = sum(float(t["total_cost"]) for t in task_list)
+                confirm_action_dialog(
+                    f"一键清除 · {sec_title}",
+                    ft.Column(
+                        [
+                            ft.Text(f"范围：{scope_lbl} | 客户：{state['board_cust']}", size=12, color="#60A5FA", weight=ft.FontWeight.BOLD),
+                            ft.Text(f"即将永久删除 {len(task_list)} 个实盘跟踪任务及其全部关联期次流水（累计投入 {total_c:,.0f} 元）。", size=12, color="#FCA5A5"),
+                            ft.Text("此操作不可恢复，是否确认清除？", size=11, color="#9CA3AF"),
+                        ],
+                        tight=True,
+                        spacing=5,
+                    ),
+                    "确认清除",
+                    "#DC2626",
+                    lambda: (
+                        LedgerDatabase.delete_tasks_by_ids([int(t["id"]) for t in task_list]),
+                        notify(f"已一键清除 {len(task_list)} 个{sec_title}记录", "#F59E0B"),
+                        render_view(),
+                    ),
+                )
+
+            def confirm_batch_clear_details(detail_list: list, sec_title: str, extra_desc: str = ""):
+                if not detail_list:
+                    return
+                tot_s = sum(float(d["total_stake"]) for d in detail_list)
+                confirm_action_dialog(
+                    f"一键清除 · {sec_title}",
+                    ft.Column(
+                        [
+                            ft.Text(f"范围：{scope_lbl} | 客户：{state['board_cust']}", size=12, color="#60A5FA", weight=ft.FontWeight.BOLD),
+                            ft.Text(f"{extra_desc + '，' if extra_desc else ''}即将永久删除 {len(detail_list)} 笔流水记录（涉及金额 {tot_s:,.0f} 元）。", size=12, color="#FCA5A5"),
+                            ft.Text("删除后将同步重算主单据与汇总，且不可恢复，是否确认？", size=11, color="#9CA3AF"),
+                        ],
+                        tight=True,
+                        spacing=5,
+                    ),
+                    "确认清除",
+                    "#DC2626",
+                    lambda: (
+                        LedgerDatabase.delete_details_by_ids([int(d["id"]) for d in detail_list]),
+                        notify(f"已一键清除 {len(detail_list)} 笔{sec_title}记录", "#F59E0B"),
+                        render_view(),
+                    ),
                 )
 
             sub_idx = state["board_subtab"]
@@ -2475,13 +2583,29 @@ def main(page: ft.Page):
                 sub_sections = [
                     make_section_header("📊 全周期投注汇总", "#60A5FA", "已结与挂单分离"),
                     summary_cards,
-                    make_section_header("🎯 实盘单据跟踪明细", "#FBBF24", f"待处理 {len(active_tasks)} 单"),
+                    make_section_header(
+                        "🎯 实盘单据跟踪明细",
+                        "#FBBF24",
+                        f"{len(active_tasks)} 单",
+                        right_action=make_clear_pill(
+                            lambda _: confirm_batch_clear_tasks(active_tasks, "实盘单据跟踪明细"),
+                            disabled=not active_tasks,
+                        ),
+                    ),
                     make_table(
                         ["任务号", "客户", "彩种玩法", "目标", "当前进度", "累计投入", "状态", "操作"],
                         track_rows,
                         "暂无进行中或待归档的实盘任务",
                     ),
-                    make_section_header("📌 当期挂单明细（待开奖流水）", "#A78BFA", f"{len(pending_d)} 笔"),
+                    make_section_header(
+                        "📌 当期挂单明细（待开奖）",
+                        "#A78BFA",
+                        f"{len(pending_d)} 笔",
+                        right_action=make_clear_pill(
+                            lambda _: confirm_batch_clear_details(pending_d, "当期挂单明细"),
+                            disabled=not pending_d,
+                        ),
+                    ),
                     make_table(
                         ["流水号", "客户", "彩种玩法", "目标期数", "投注内容", "注额×倍率", "当期总额", "操作"],
                         pending_rows,
@@ -2533,11 +2657,13 @@ def main(page: ft.Page):
                     state["board_month"] = avail_months[0]
 
                 cal_map = {}
+                month_details = []
                 m_stake, m_payout, m_cnt = 0.0, 0.0, 0
                 for d in filtered_details:
                     dt_str = normalize_date_str(d["draw_date"] or d["created_at"])
                     if not dt_str.startswith(state["board_month"]):
                         continue
+                    month_details.append(d)
                     if dt_str not in cal_map:
                         cal_map[dt_str] = {"cnt": 0, "stake": 0.0, "payout": 0.0, "pending": 0.0}
                     cal_map[dt_str]["cnt"] += 1
@@ -2610,7 +2736,6 @@ def main(page: ft.Page):
                         notify("当前筛选范围内暂无投注明细可导出", "#F59E0B")
                         return
                     try:
-                        scope_lbl = "当前彩种" if state["board_scope"] == "cur_lot" else "全彩种(澳+港)"
                         excel_bytes = build_bet_details_excel_bytes(
                             details=filtered_details,
                             cust_agg=cust_agg,
@@ -2670,7 +2795,15 @@ def main(page: ft.Page):
                 )
 
                 sub_sections = [
-                    make_section_header("👥 客户周期汇总", "#60A5FA", f"{len(cust_sum_rows)} 人"),
+                    make_section_header(
+                        "👥 客户周期汇总",
+                        "#60A5FA",
+                        f"{len(cust_sum_rows)} 人",
+                        right_action=make_clear_pill(
+                            lambda _: confirm_batch_clear_details(filtered_details, "客户周期汇总"),
+                            disabled=not filtered_details,
+                        ),
+                    ),
                     make_table(
                         ["客户", "总单数", "已结投入", "总派彩", "客户净盈亏", "胜率", "在途挂单"],
                         cust_sum_rows,
@@ -2679,23 +2812,46 @@ def main(page: ft.Page):
                     ft.Row(
                         [
                             make_section_header("📅 客户月历汇总", "#10B981"),
-                            ft.Dropdown(
-                                width=128,
-                                value=state["board_month"],
-                                text_size=12,
-                                content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
-                                options=[ft.dropdown.Option(m, m) for m in avail_months],
-                                on_select=lambda e: (state.update({"board_month": e.control.value}), render_view()),
+                            ft.Row(
+                                [
+                                    ft.Dropdown(
+                                        width=114,
+                                        value=state["board_month"],
+                                        text_size=12,
+                                        content_padding=ft.Padding.symmetric(horizontal=8, vertical=4),
+                                        options=[ft.dropdown.Option(m, m) for m in avail_months],
+                                        on_select=lambda e: (state.update({"board_month": e.control.value}), render_view()),
+                                    ),
+                                    make_clear_pill(
+                                        lambda _: confirm_batch_clear_details(
+                                            month_details,
+                                            "客户月历汇总",
+                                            f"月份：{state['board_month']}",
+                                        ),
+                                        disabled=not month_details,
+                                    ),
+                                ],
+                                spacing=6,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
                             ),
                         ],
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
                     make_table(
                         ["日期", "注单数", "已结投入", "派彩", "当日净盈亏", "在途挂单"],
                         cal_rows,
                         f"{state['board_month']} 暂无记录",
                     ),
-                    make_section_header("📑 客户投注明细表", "#60A5FA", f"显示 {len(detail_rows)} 笔"),
+                    make_section_header(
+                        "📑 客户投注明细表",
+                        "#60A5FA",
+                        f"{len(detail_rows)} 笔",
+                        right_action=make_clear_pill(
+                            lambda _: confirm_batch_clear_details(filtered_details, "客户投注明细表"),
+                            disabled=not filtered_details,
+                        ),
+                    ),
                     make_table(
                         ["流水", "客户", "期数", "玩法目标", "倍率", "投入", "状态", "开奖核对", "派彩", "净盈亏", "删"],
                         detail_rows,
