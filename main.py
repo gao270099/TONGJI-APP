@@ -864,7 +864,7 @@ def main(page: ft.Page):
     LottoDatabase.init_db()
     LedgerDatabase.init_db()
 
-    page.title = "LottoQuant Pro · 客户管理系统"
+    page.title = "六合客户系统"
     page.theme_mode = ft.ThemeMode.DARK
     page.bgcolor = "#0E1117"
     page.padding = 0
@@ -1036,9 +1036,9 @@ def main(page: ft.Page):
                         [
                             ft.Row(
                                 [
-                                    ft.Text("🎯 LottoQuant Pro", size=15, weight=ft.FontWeight.BOLD, color="#F9FAFB"),
+                                    ft.Text("🎯 六合客户系统", size=15, weight=ft.FontWeight.BOLD, color="#F9FAFB"),
                                     ft.Container(
-                                        content=ft.Text("客户管理系统", size=10, color="#60A5FA", weight=ft.FontWeight.BOLD),
+                                        content=ft.Text("实盘风控", size=10, color="#60A5FA", weight=ft.FontWeight.BOLD),
                                         bgcolor="#1E3A8A",
                                         border_radius=6,
                                         padding=ft.Padding.symmetric(horizontal=6, vertical=2),
@@ -1194,10 +1194,10 @@ def main(page: ft.Page):
                         [
                             make_section_header("🗄️ 全量数据池", "#10B981", f"共 {total_pool} 期"),
                             ft.Dropdown(
-                                width=96,
+                                width=118,
                                 value=str(state["pool_size"]),
                                 text_size=12,
-                                content_padding=6,
+                                content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
                                 options=[
                                     ft.dropdown.Option("50", "50/页"),
                                     ft.dropdown.Option("100", "100/页"),
@@ -1796,7 +1796,6 @@ def main(page: ft.Page):
                 )
                 open_dialog(dlg)
             else:
-                # 当前期 pending 挂单任务确认弹窗：仅提供信息核对与修正倍率/期数/金额，不提供标记中奖/未中按钮
                 prd_tf = ft.TextField(value=str(last_d["target_period"]), height=38, text_size=13, content_padding=6)
                 mult_tf = ft.TextField(value=f"{float(last_d['multiplier']):g}", height=38, text_size=13, content_padding=6, border_color="#F59E0B")
                 amt_tf = ft.TextField(value=f"{float(last_d['base_amount']):g}", height=38, text_size=13, content_padding=6)
@@ -2054,39 +2053,6 @@ def main(page: ft.Page):
                     ),
                 ]
             else:
-                cust_filter_box = ft.Container(
-                    content=ft.Column(
-                        [
-                            ft.Text("🔍 客户名称筛选窗口", size=12, weight=ft.FontWeight.BOLD, color="#60A5FA"),
-                            ft.Row(
-                                [
-                                    ft.Dropdown(
-                                        value=state["board_cust"],
-                                        text_size=12,
-                                        content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
-                                        expand=True,
-                                        options=[ft.dropdown.Option(c, c) for c in cust_opts],
-                                        on_select=lambda e: (state.update({"board_cust": e.control.value}), render_view()),
-                                    ),
-                                    ft.Button(
-                                        "重置",
-                                        bgcolor="#374151",
-                                        color="white",
-                                        height=38,
-                                        on_click=lambda _: (state.update({"board_cust": "全部"}), render_view()),
-                                    ),
-                                ],
-                                spacing=8,
-                            ),
-                        ],
-                        spacing=6,
-                    ),
-                    bgcolor="#161B22",
-                    border=ft.Border.all(1, "#1F2937"),
-                    border_radius=10,
-                    padding=10,
-                )
-
                 cust_agg = {}
                 for d in filtered_details:
                     cn = d["customer_name"]
@@ -2204,7 +2170,6 @@ def main(page: ft.Page):
                     ])
 
                 sub_sections = [
-                    cust_filter_box,
                     make_section_header("👥 客户周期汇总", "#60A5FA", f"{len(cust_sum_rows)} 人"),
                     make_table(
                         ["客户", "总单数", "已结投入", "总派彩", "客户净盈亏", "胜率", "在途挂单"],
