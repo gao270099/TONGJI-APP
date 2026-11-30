@@ -1,0 +1,38 @@
+name: Build LottoQuant Pro APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. 拉取仓库代码
+        uses: actions/checkout@v4
+
+      - name: 2. 安装 Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 3. 安装 Flutter 环境
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+
+      - name: 4. 安装 Python 依赖
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 5. 编译生成 Android APK
+        run: |
+          printf "y\ny\ny\n" | flet build apk --project LottoQuantPro --org com.lottoquant.pro -v
+
+      - name: 6. 上传 APK 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: LottoQuant_Pro_APK
+          path: build/apk/*.apk
