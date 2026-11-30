@@ -398,7 +398,6 @@ def build_bet_details_excel_bytes(
                     else:
                         c.alignment = Alignment(horizontal="center", vertical="center")
 
-            # 自动估算列宽（兼容中文双字节宽度）
             for ci in range(1, n_cols + 1):
                 max_w = 0
                 for ri in range(2, len(data_rows) + (4 if sum_row else 3)):
@@ -624,7 +623,8 @@ class LedgerDatabase:
         if last["status"] == "pending":
             new_status = "active_pending"
         elif last["status"] == "won":
-            new_status = "won_closed"
+            # 已中奖后进入待归档状态；若已归档则保持归档状态
+            new_status = cur_status if cur_status in ("won_closed", "won_archived") else "won_pending_archive"
         elif cur_status != "stopped_closed":
             new_status = "awaiting_confirm"
         else:
@@ -759,6 +759,14 @@ class LedgerDatabase:
             return True
 
     @staticmethod
+    def archive_won_task(task_id: int):
+        """中奖归档：将已中奖任务标记为已归档，自动从实盘跟踪挂单列表清除，同时保留全部流水与盈亏"""
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with LedgerDatabase._conn() as conn:
+            conn.execute("UPDATE bet_tasks SET status = 'won_archived', updated_at = ? WHERE id = ?", (now, task_id))
+            conn.commit()
+
+    @staticmethod
     def stop_task(task_id: int):
         now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with LedgerDatabase._conn() as conn:
@@ -839,7 +847,7 @@ class LedgerDatabase:
             sql += " AND lottery_type = ?"
             params.append(lottery_type)
         if only_active:
-            sql += " AND status IN ('active_pending', 'awaiting_confirm')"
+            sql += " AND status IN ('active_pending', 'awaiting_confirm', 'won_pending_archive')"
         sql += " ORDER BY id DESC"
         with LedgerDatabase._conn() as conn:
             return [dict(r) for r in conn.execute(sql, params).fetchall()]
@@ -872,7 +880,7 @@ class LedgerDatabase:
 
 
 # ==============================================================================
-# 4. 通用 UI 组件（精致暗夜量化风）
+# 4. 通用 UI 组件
 # ==============================================================================
 def make_table(headers, rows_data, empty_hint="暂无数据", fit_width=False):
     if not rows_data:
@@ -1174,7 +1182,6 @@ def main(page: ft.Page):
     page.bgcolor = "#0B0F17"
     page.padding = 0
 
-    # Flet 1.x 服务式 FilePicker 注册（兼容 services / _services / overlay）
     file_picker = ft.FilePicker()
     if hasattr(page, "services"):
         page.services.append(file_picker)
@@ -2387,35 +2394,73 @@ def main(page: ft.Page):
                         del_btn,
                     ])
 
-                active_tasks = [t for t in filtered_tasks if t["status"] in ("active_pending", "awaiting_confirm")]
+                active_tasks = [
+                    t for t in filtered_tasks
+                    if t["status"] in ("active_pending", "awaiting_confirm", "won_pending_archive")
+                ]
                 track_rows = []
                 for t in active_tasks:
                     cat_lbl = f"特肖({t['unit_count']}码)" if t["bet_category"] == "zodiac" else f"特码({t['unit_count']}码)"
-                    is_wait = t["status"] == "awaiting_confirm"
-                    st_badge = (
-                        make_status_pill(f"第{t['current_stage']}期未中·待确认", "#F59E0B", "#451A03")
-                        if is_wait
-                        else make_status_pill(f"第{t['current_stage']}期·待开奖", "#60A5FA", "#172554")
-                    )
-                    act_row = ft.Row(
-                        [
-                            ft.Button(
-                                "确认下期" if is_wait else "确认/调倍",
-                                bgcolor="#059669" if is_wait else "#2563EB",
-                                color="white",
-                                height=30,
-                                on_click=lambda _, tk=t: open_chase_confirm_dialog(tk),
-                            ),
-                            ft.Button(
-                                "删除",
-                                bgcolor="#DC2626",
-                                color="white",
-                                height=30,
-                                on_click=lambda _, tk=t: confirm_delete_task(tk),
-                            ),
-                        ],
-                        spacing=4,
-                    )
+                    t_status = t["status"]
+                    if t_status == "won_pending_archive":
+                        st_badge = make_status_pill(f"已中奖(派{float(t['total_payout']):,.0f}元)", "#10B981", "#064E3B")
+                        act_row = ft.Row(
+                            [
+                                ft.Button(
+                                    content=ft.Text("中奖归档", size=11, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
+                                    bgcolor="#059669",
+                                    height=30,
+                                    on_click=lambda _, tk=t: (
+                                        LedgerDatabase.archive_won_task(int(tk["id"])),
+                                        notify(f"🏆 任务 #{tk['id']} 已中奖归档，并自动清除该项挂单", "#10B981"),
+                                        render_view(),
+                                    ),
+                                ),
+                            ],
+                            spacing=4,
+                        )
+                    elif t_status == "awaiting_confirm":
+                        st_badge = make_status_pill(f"第{t['current_stage']}期未中·待确认", "#F59E0B", "#451A03")
+                        act_row = ft.Row(
+                            [
+                                ft.Button(
+                                    "确认下期",
+                                    bgcolor="#059669",
+                                    color="white",
+                                    height=30,
+                                    on_click=lambda _, tk=t: open_chase_confirm_dialog(tk),
+                                ),
+                                ft.Button(
+                                    "删除",
+                                    bgcolor="#DC2626",
+                                    color="white",
+                                    height=30,
+                                    on_click=lambda _, tk=t: confirm_delete_task(tk),
+                                ),
+                            ],
+                            spacing=4,
+                        )
+                    else:
+                        st_badge = make_status_pill(f"第{t['current_stage']}期·待开奖", "#60A5FA", "#172554")
+                        act_row = ft.Row(
+                            [
+                                ft.Button(
+                                    "确认/调倍",
+                                    bgcolor="#2563EB",
+                                    color="white",
+                                    height=30,
+                                    on_click=lambda _, tk=t: open_chase_confirm_dialog(tk),
+                                ),
+                                ft.Button(
+                                    "删除",
+                                    bgcolor="#DC2626",
+                                    color="white",
+                                    height=30,
+                                    on_click=lambda _, tk=t: confirm_delete_task(tk),
+                                ),
+                            ],
+                            spacing=4,
+                        )
                     track_rows.append([
                         f"#{t['id']}",
                         t["customer_name"],
@@ -2430,11 +2475,11 @@ def main(page: ft.Page):
                 sub_sections = [
                     make_section_header("📊 全周期投注汇总", "#60A5FA", "已结与挂单分离"),
                     summary_cards,
-                    make_section_header("🎯 实盘单据跟踪明细", "#FBBF24", f"进行中 {len(active_tasks)} 单"),
+                    make_section_header("🎯 实盘单据跟踪明细", "#FBBF24", f"待处理 {len(active_tasks)} 单"),
                     make_table(
                         ["任务号", "客户", "彩种玩法", "目标", "当前进度", "累计投入", "状态", "操作"],
                         track_rows,
-                        "暂无进行中的追号/跟踪任务",
+                        "暂无进行中或待归档的实盘任务",
                     ),
                     make_section_header("📌 当期挂单明细（待开奖流水）", "#A78BFA", f"{len(pending_d)} 笔"),
                     make_table(
