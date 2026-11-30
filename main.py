@@ -1,7 +1,10 @@
 import datetime
+import io
 import json
 import os
 import sqlite3
+import zipfile
+from xml.sax.saxutils import escape as xml_escape
 import flet as ft
 from core_common import LottoDatabase, LottoAttrClassifier, ZodiacCalendarEngine, sync_lottery_data
 
@@ -167,7 +170,304 @@ def evaluate_bet_against_draw(detail: dict, draw: dict) -> tuple:
 
 
 # ==============================================================================
-# 2. 客户投注、追号跟踪与全量勾稽数据库 (SQLite)
+# 2. Excel (.xlsx) 专业报表导出引擎
+# ==============================================================================
+def _col_letter(idx_1based: int) -> str:
+    res = ""
+    n = idx_1based
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        res = chr(65 + rem) + res
+    return res
+
+
+def _build_fallback_xlsx_bytes(sheets: list) -> bytes:
+    """纯标准库最小化 OpenXML (.xlsx) 生成器（无外部依赖兜底）"""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        sheet_overrides = "\n".join(
+            f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            for i in range(1, len(sheets) + 1)
+        )
+        zf.writestr(
+            "[Content_Types].xml",
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            f'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            f'<Default Extension="xml" ContentType="application/xml"/>'
+            f'<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            f'{sheet_overrides}'
+            f'</Types>',
+        )
+        zf.writestr(
+            "_rels/.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+            '</Relationships>',
+        )
+        sheets_xml = "\n".join(
+            f'<sheet name="{xml_escape(name[:31])}" sheetId="{i}" r:id="rId{i}"/>'
+            for i, (name, _) in enumerate(sheets, 1)
+        )
+        zf.writestr(
+            "xl/workbook.xml",
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            f'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            f'<sheets>{sheets_xml}</sheets></workbook>',
+        )
+        rels_xml = "\n".join(
+            f'<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i}.xml"/>'
+            for i in range(1, len(sheets) + 1)
+        )
+        zf.writestr(
+            "xl/_rels/workbook.xml.rels",
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels_xml}</Relationships>',
+        )
+        for s_idx, (_, rows) in enumerate(sheets, 1):
+            row_nodes = []
+            for r_i, row in enumerate(rows, 1):
+                cells = []
+                for c_i, val in enumerate(row, 1):
+                    ref = f"{_col_letter(c_i)}{r_i}"
+                    if isinstance(val, (int, float)) and not isinstance(val, bool):
+                        cells.append(f'<c r="{ref}" t="n"><v>{val}</v></c>')
+                    else:
+                        txt = xml_escape("" if val is None else str(val))
+                        cells.append(f'<c r="{ref}" t="inlineStr"><is><t>{txt}</t></is></c>')
+                row_nodes.append(f'<row r="{r_i}">{"".join(cells)}</row>')
+            zf.writestr(
+                f"xl/worksheets/sheet{s_idx}.xml",
+                f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                f'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                f'<sheetData>{"".join(row_nodes)}</sheetData></worksheet>',
+            )
+    return buf.getvalue()
+
+
+def build_bet_details_excel_bytes(
+    details: list,
+    cust_agg: dict,
+    cal_map: dict,
+    board_month: str,
+    scope_label: str,
+    cust_label: str,
+) -> bytes:
+    """构建带 3 个工作表（投注明细、客户周期汇总、月历汇总）的 .xlsx 字节流"""
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    status_zh = {"pending": "待开奖", "won": "已中奖", "lost": "未中奖"}
+
+    detail_headers = [
+        "流水号", "任务号", "追号期次", "客户名称", "彩种", "玩法类型",
+        "投注目标", "展开码数", "目标期数", "单码基准(元)", "投注倍率",
+        "单码实投(元)", "当期总投入(元)", "赔率", "结算状态", "开奖核对",
+        "派彩金额(元)", "客户净盈亏(元)", "记账日期", "下单时间", "结算时间",
+    ]
+    detail_rows = []
+    tot_stake_settled = 0.0
+    tot_stake_all = 0.0
+    tot_payout = 0.0
+    tot_net = 0.0
+
+    for d in details:
+        lot_zh = "澳门彩" if d["lottery_type"] == "am" else "香港彩"
+        cat_zh = "特肖包码" if d["bet_category"] == "zodiac" else "特码直选"
+        try:
+            t_str = ",".join(str(x) for x in json.loads(d["targets_json"]))
+        except Exception:
+            t_str = str(d["targets_json"])
+        st_zh = status_zh.get(d["status"], d["status"])
+        stake = round(float(d["total_stake"]), 2)
+        payout = round(float(d["payout"]), 2)
+        net = round(float(d["net_pnl"]), 2) if d["status"] != "pending" else 0.0
+        tot_stake_all += stake
+        if d["status"] != "pending":
+            tot_stake_settled += stake
+            tot_payout += payout
+            tot_net += net
+
+        detail_rows.append([
+            f"#{d['task_id']}-S{d['stage_no']}",
+            int(d["task_id"]),
+            f"第{d['stage_no']}期",
+            d["customer_name"],
+            lot_zh,
+            cat_zh,
+            t_str,
+            int(d["unit_count"]),
+            int(d["target_period"]),
+            round(float(d["base_amount"]), 2),
+            round(float(d["multiplier"]), 2),
+            round(float(d["single_stake"]), 2),
+            stake,
+            round(float(d["odds"]), 2),
+            st_zh,
+            d["hit_detail"] or "—",
+            payout,
+            net if d["status"] != "pending" else 0.0,
+            normalize_date_str(d["draw_date"] or d["created_at"]),
+            d["created_at"],
+            d["settled_at"] or "—",
+        ])
+
+    cust_headers = ["客户名称", "总单数", "已结单数", "胜出单数", "胜率(%)", "已结总投入(元)", "总派彩(元)", "客户净盈亏(元)", "在途挂单(元)"]
+    cust_rows = []
+    for cn, ca in sorted(cust_agg.items(), key=lambda x: x[1]["payout"] - x[1]["stake"], reverse=True):
+        c_net = round(ca["payout"] - ca["stake"], 2)
+        wr = round((ca["won"] / ca["settled"] * 100) if ca["settled"] else 0.0, 1)
+        cust_rows.append([
+            cn, ca["cnt"], ca["settled"], ca["won"], wr,
+            round(ca["stake"], 2), round(ca["payout"], 2), c_net, round(ca["pending"], 2),
+        ])
+
+    cal_headers = ["日期", "注单数", "已结投入(元)", "派彩(元)", "当日净盈亏(元)", "在途挂单(元)"]
+    cal_rows = []
+    for dt_k in sorted(cal_map.keys(), reverse=True):
+        cm = cal_map[dt_k]
+        d_net = round(cm["payout"] - cm["stake"], 2)
+        cal_rows.append([dt_k, cm["cnt"], round(cm["stake"], 2), round(cm["payout"], 2), d_net, round(cm["pending"], 2)])
+
+    try:
+        import openpyxl
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+        wb = openpyxl.Workbook()
+        thin = Side(style="thin", color="CBD5E1")
+        cell_border = Border(left=thin, right=thin, top=thin, bottom=thin)
+        title_font = Font(name="Microsoft YaHei", size=13, bold=True, color="FFFFFF")
+        title_fill = PatternFill("solid", fgColor="0F172A")
+        hdr_font = Font(name="Microsoft YaHei", size=10, bold=True, color="FFFFFF")
+        hdr_fill = PatternFill("solid", fgColor="1E3A8A")
+        zebra_fill = PatternFill("solid", fgColor="F8FAFC")
+        sum_fill = PatternFill("solid", fgColor="FEF3C7")
+        sum_font = Font(name="Microsoft YaHei", size=10, bold=True, color="0F172A")
+        body_font = Font(name="Microsoft YaHei", size=10, color="1E293B")
+        win_font = Font(name="Microsoft YaHei", size=10, bold=True, color="059669")
+        loss_font = Font(name="Microsoft YaHei", size=10, bold=True, color="DC2626")
+
+        def write_sheet(ws, banner_txt, headers, data_rows, sum_row=None, pnl_col_idx=None):
+            n_cols = len(headers)
+            ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=n_cols)
+            c1 = ws.cell(row=1, column=1, value=banner_txt)
+            c1.font = title_font
+            c1.fill = title_fill
+            c1.alignment = Alignment(horizontal="left", vertical="center")
+            ws.row_dimensions[1].height = 28
+
+            for ci, h in enumerate(headers, 1):
+                c = ws.cell(row=2, column=ci, value=h)
+                c.font = hdr_font
+                c.fill = hdr_fill
+                c.border = cell_border
+                c.alignment = Alignment(horizontal="center", vertical="center")
+            ws.row_dimensions[2].height = 24
+
+            for r_off, row in enumerate(data_rows, 3):
+                ws.row_dimensions[r_off].height = 21
+                for ci, v in enumerate(row, 1):
+                    c = ws.cell(row=r_off, column=ci, value=v)
+                    c.border = cell_border
+                    if r_off % 2 == 0:
+                        c.fill = zebra_fill
+                    if pnl_col_idx and ci == pnl_col_idx and isinstance(v, (int, float)):
+                        c.font = win_font if v > 0 else (loss_font if v < 0 else body_font)
+                    else:
+                        c.font = body_font
+                    if isinstance(v, (int, float)):
+                        c.alignment = Alignment(horizontal="right", vertical="center")
+                        c.number_format = "#,##0.##"
+                    else:
+                        c.alignment = Alignment(horizontal="center", vertical="center")
+
+            if sum_row:
+                sr = len(data_rows) + 3
+                ws.row_dimensions[sr].height = 24
+                for ci, v in enumerate(sum_row, 1):
+                    c = ws.cell(row=sr, column=ci, value=v)
+                    c.fill = sum_fill
+                    c.border = cell_border
+                    if pnl_col_idx and ci == pnl_col_idx and isinstance(v, (int, float)):
+                        c.font = win_font if v > 0 else (loss_font if v < 0 else sum_font)
+                    else:
+                        c.font = sum_font
+                    if isinstance(v, (int, float)):
+                        c.alignment = Alignment(horizontal="right", vertical="center")
+                        c.number_format = "#,##0.##"
+                    else:
+                        c.alignment = Alignment(horizontal="center", vertical="center")
+
+            # 自动估算列宽（兼容中文双字节宽度）
+            for ci in range(1, n_cols + 1):
+                max_w = 0
+                for ri in range(2, len(data_rows) + (4 if sum_row else 3)):
+                    val = ws.cell(row=ri, column=ci).value
+                    txt = "" if val is None else str(val)
+                    w = sum(2 if ord(ch) > 127 else 1 for ch in txt)
+                    if w > max_w:
+                        max_w = w
+                ws.column_dimensions[_col_letter(ci)].width = max(10, min(36, max_w + 4))
+            ws.freeze_panes = "A3"
+
+        ws1 = wb.active
+        ws1.title = "客户投注明细"
+        detail_sum = ["合计", f"{len(detail_rows)}笔", "", "", "", "", "", "", "", "", "", "",
+                      round(tot_stake_all, 2), "", f"已结:{round(tot_stake_settled,0):.0f}", "",
+                      round(tot_payout, 2), round(tot_net, 2), "", "", ""]
+        write_sheet(
+            ws1,
+            f"六合客户系统 · 客户投注明细表  |  口径：{scope_label}  |  客户：{cust_label}  |  导出：{now_str}",
+            detail_headers,
+            detail_rows,
+            sum_row=detail_sum,
+            pnl_col_idx=18,
+        )
+
+        ws2 = wb.create_sheet("客户周期汇总")
+        c_sum = [
+            "合计", sum(r[1] for r in cust_rows), sum(r[2] for r in cust_rows), sum(r[3] for r in cust_rows),
+            round((sum(r[3] for r in cust_rows) / max(1, sum(r[2] for r in cust_rows)) * 100), 1),
+            round(sum(r[5] for r in cust_rows), 2), round(sum(r[6] for r in cust_rows), 2),
+            round(sum(r[7] for r in cust_rows), 2), round(sum(r[8] for r in cust_rows), 2),
+        ]
+        write_sheet(
+            ws2,
+            f"客户周期汇总  |  口径：{scope_label}  |  导出：{now_str}",
+            cust_headers,
+            cust_rows,
+            sum_row=c_sum,
+            pnl_col_idx=8,
+        )
+
+        ws3 = wb.create_sheet("月历汇总")
+        m_sum = [
+            f"{board_month} 合计", sum(r[1] for r in cal_rows),
+            round(sum(r[2] for r in cal_rows), 2), round(sum(r[3] for r in cal_rows), 2),
+            round(sum(r[4] for r in cal_rows), 2), round(sum(r[5] for r in cal_rows), 2),
+        ]
+        write_sheet(
+            ws3,
+            f"客户月历汇总 ({board_month})  |  客户：{cust_label}  |  导出：{now_str}",
+            cal_headers,
+            cal_rows,
+            sum_row=m_sum,
+            pnl_col_idx=5,
+        )
+
+        out = io.BytesIO()
+        wb.save(out)
+        return out.getvalue()
+    except ImportError:
+        return _build_fallback_xlsx_bytes([
+            ("客户投注明细", [detail_headers] + detail_rows),
+            ("客户周期汇总", [cust_headers] + cust_rows),
+            ("月历汇总", [cal_headers] + cal_rows),
+        ])
+
+
+# ==============================================================================
+# 3. 客户投注、追号跟踪与全量勾稽数据库 (SQLite)
 # ==============================================================================
 class LedgerDatabase:
     @staticmethod
@@ -572,15 +872,15 @@ class LedgerDatabase:
 
 
 # ==============================================================================
-# 3. 通用 UI 组件
+# 4. 通用 UI 组件（精致暗夜量化风）
 # ==============================================================================
 def make_table(headers, rows_data, empty_hint="暂无数据", fit_width=False):
     if not rows_data:
         return ft.Container(
             content=ft.Text(empty_hint, size=12, color="#6B7280"),
-            bgcolor="#161B22",
+            bgcolor="#131922",
             border=ft.Border.all(1, "#1F2937"),
-            border_radius=10,
+            border_radius=12,
             padding=18,
             alignment=ft.Alignment(0, 0),
         )
@@ -589,10 +889,10 @@ def make_table(headers, rows_data, empty_hint="暂无数据", fit_width=False):
         return c if isinstance(c, ft.Control) else ft.Text(str(c), size=12, color="#E5E7EB")
 
     dt = ft.DataTable(
-        columns=[ft.DataColumn(ft.Text(h, size=12, weight=ft.FontWeight.BOLD, color="#9CA3AF")) for h in headers],
+        columns=[ft.DataColumn(ft.Text(h, size=11, weight=ft.FontWeight.BOLD, color="#94A3B8")) for h in headers],
         rows=[ft.DataRow(cells=[ft.DataCell(wrap_cell(c)) for c in r]) for r in rows_data],
-        column_spacing=14,
-        heading_row_height=36,
+        column_spacing=11,
+        heading_row_height=34,
         data_row_min_height=38,
     )
 
@@ -604,9 +904,9 @@ def make_table(headers, rows_data, empty_hint="暂无数据", fit_width=False):
 
     return ft.Container(
         content=inner,
-        bgcolor="#161B22",
-        border=ft.Border.all(1, "#1F2937"),
-        border_radius=10,
+        bgcolor="#131922",
+        border=ft.Border.all(1, "#1E293B"),
+        border_radius=12,
         padding=4,
     )
 
@@ -618,19 +918,23 @@ def make_kpi_card(title: str, value: str, sub: str = "", accent: str = "#60A5FA"
                 ft.Row(
                     [
                         ft.Container(width=3, height=12, bgcolor=accent, border_radius=2),
-                        ft.Text(title, size=11, color="#9CA3AF"),
+                        ft.Text(title, size=11, color="#94A3B8"),
                     ],
                     spacing=6,
                 ),
                 ft.Text(value, size=18, weight=ft.FontWeight.BOLD, color=accent),
-                ft.Text(sub, size=10, color="#6B7280") if sub else ft.Container(height=0),
+                ft.Text(sub, size=10, color="#64748B") if sub else ft.Container(height=0),
             ],
             spacing=3,
         ),
-        bgcolor="#161B22",
-        border=ft.Border.all(1, "#1F2937"),
-        border_radius=10,
-        padding=11,
+        gradient=ft.LinearGradient(
+            begin=ft.Alignment(-1, -1),
+            end=ft.Alignment(1, 1),
+            colors=["#172030", "#111827"],
+        ),
+        border=ft.Border.all(1, "#1E293B"),
+        border_radius=12,
+        padding=12,
         expand=True,
     )
 
@@ -640,7 +944,7 @@ def make_section_header(title: str, accent: str = "#60A5FA", right_badge: str = 
         ft.Row(
             [
                 ft.Container(width=4, height=15, bgcolor=accent, border_radius=2),
-                ft.Text(title, size=14, weight=ft.FontWeight.BOLD, color="#F3F4F6"),
+                ft.Text(title, size=14, weight=ft.FontWeight.BOLD, color="#F1F5F9"),
             ],
             spacing=8,
         )
@@ -648,10 +952,11 @@ def make_section_header(title: str, accent: str = "#60A5FA", right_badge: str = 
     if right_badge:
         items.append(
             ft.Container(
-                content=ft.Text(right_badge, size=11, color="#9CA3AF"),
-                bgcolor="#1F2937",
+                content=ft.Text(right_badge, size=11, color="#CBD5E1", weight=ft.FontWeight.BOLD),
+                bgcolor="#1E293B",
+                border=ft.Border.all(1, "#334155"),
                 border_radius=12,
-                padding=ft.Padding.symmetric(horizontal=8, vertical=2),
+                padding=ft.Padding.symmetric(horizontal=9, vertical=2),
             )
         )
     return ft.Row(items, alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
@@ -669,7 +974,7 @@ def make_status_pill(text: str, fg: str, bg: str):
 def make_labeled_control(label: str, ctrl: ft.Control):
     return ft.Column(
         [
-            ft.Text(label, size=11, color="#9CA3AF", weight=ft.FontWeight.BOLD),
+            ft.Text(label, size=11, color="#94A3B8", weight=ft.FontWeight.BOLD),
             ctrl,
         ],
         spacing=4,
@@ -687,7 +992,7 @@ def format_targets(targets_json: str, max_len: int = 18) -> str:
 
 
 # ==============================================================================
-# 4. AI 周期盈利多维分析引擎
+# 5. AI 周期盈利多维分析引擎
 # ==============================================================================
 class ProfitAnalyticsAI:
     @staticmethod
@@ -858,7 +1163,7 @@ class ProfitAnalyticsAI:
 
 
 # ==============================================================================
-# 5. Flet 1.x 主界面
+# 6. Flet 1.x 主界面
 # ==============================================================================
 def main(page: ft.Page):
     LottoDatabase.init_db()
@@ -866,8 +1171,17 @@ def main(page: ft.Page):
 
     page.title = "六合客户系统"
     page.theme_mode = ft.ThemeMode.DARK
-    page.bgcolor = "#0E1117"
+    page.bgcolor = "#0B0F17"
     page.padding = 0
+
+    # Flet 1.x 服务式 FilePicker 注册（兼容 services / _services / overlay）
+    file_picker = ft.FilePicker()
+    if hasattr(page, "services"):
+        page.services.append(file_picker)
+    elif hasattr(page, "_services"):
+        page._services.append(file_picker)
+    elif hasattr(page, "overlay"):
+        page.overlay.append(file_picker)
 
     state = {
         "source": "am",            # am / hk
@@ -888,7 +1202,7 @@ def main(page: ft.Page):
         "pnl_cust": "全部",
     }
 
-    status_text = ft.Text("就绪", color="#10B981", size=11, weight=ft.FontWeight.BOLD)
+    status_text = ft.Text("● 就绪", color="#10B981", size=11, weight=ft.FontWeight.BOLD)
 
     def open_dialog(dlg):
         if hasattr(page, "show_dialog"):
@@ -948,9 +1262,9 @@ def main(page: ft.Page):
         open_dialog(dlg)
 
     def notify(msg, color="#10B981"):
-        status_text.value = msg
+        status_text.value = f"● {msg}"
         status_text.color = color
-        snack = ft.SnackBar(ft.Text(msg), bgcolor="#1F2937")
+        snack = ft.SnackBar(ft.Text(msg), bgcolor="#1E293B")
         if hasattr(page, "show_dialog"):
             page.show_dialog(snack)
         elif hasattr(page, "open"):
@@ -971,7 +1285,7 @@ def main(page: ft.Page):
         if show_toast:
             notify(f"{msg}{extra}", "#10B981" if ok else "#EF4444")
         else:
-            status_text.value = f"{msg}{extra}"
+            status_text.value = f"● {msg}{extra}"
             status_text.color = "#10B981" if ok else "#EF4444"
 
     def on_sync_click(_):
@@ -1059,10 +1373,11 @@ def main(page: ft.Page):
                         [
                             ft.Row(
                                 [
-                                    ft.Text("🎯 六合客户系统", size=15, weight=ft.FontWeight.BOLD, color="#F9FAFB"),
+                                    ft.Text("🎯 六合客户系统", size=16, weight=ft.FontWeight.BOLD, color="#F8FAFC"),
                                     ft.Container(
-                                        content=ft.Text("实盘风控", size=10, color="#60A5FA", weight=ft.FontWeight.BOLD),
+                                        content=ft.Text("PRO", size=10, color="#93C5FD", weight=ft.FontWeight.BOLD),
                                         bgcolor="#1E3A8A",
+                                        border=ft.Border.all(1, "#3B82F6"),
                                         border_radius=6,
                                         padding=ft.Padding.symmetric(horizontal=6, vertical=2),
                                     ),
@@ -1070,7 +1385,7 @@ def main(page: ft.Page):
                                 spacing=6,
                             ),
                             ft.Dropdown(
-                                width=122,
+                                width=124,
                                 value=state["source"],
                                 text_size=12,
                                 content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
@@ -1083,12 +1398,12 @@ def main(page: ft.Page):
                     ),
                     ft.Row(
                         [
-                            ft.Text("基准赔率 1:", color="#F59E0B", size=12, weight=ft.FontWeight.BOLD),
+                            ft.Text("赔率 1:", color="#F59E0B", size=12, weight=ft.FontWeight.BOLD),
                             odds_field,
                             lock_btn,
                             ft.Button(
                                 content=ft.Text("🌐 同步官网并验奖", size=12, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
-                                bgcolor="#10B981",
+                                bgcolor="#059669",
                                 height=36,
                                 on_click=on_sync_click,
                                 expand=True,
@@ -1101,10 +1416,14 @@ def main(page: ft.Page):
                 ],
                 spacing=6,
             ),
-            bgcolor="#111827",
-            border=ft.Border.all(1, "#1F2937"),
-            border_radius=12,
-            padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            gradient=ft.LinearGradient(
+                begin=ft.Alignment(-1, -1),
+                end=ft.Alignment(1, 1),
+                colors=["#172033", "#0F172A"],
+            ),
+            border=ft.Border.all(1, "#1E293B"),
+            border_radius=14,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=9),
         )
 
         # ======================================================================
@@ -1141,15 +1460,20 @@ def main(page: ft.Page):
                             [
                                 ft.Row(
                                     [
-                                        ft.Text(f"第 {info['period_display']}", size=12, weight=ft.FontWeight.BOLD, color="#60A5FA"),
-                                        ft.Text(info["draw_date"], size=11, color="#6B7280"),
+                                        ft.Container(
+                                            content=ft.Text(f"第 {info['period_display']}", size=11, weight=ft.FontWeight.BOLD, color="#93C5FD"),
+                                            bgcolor="#1E293B",
+                                            border_radius=6,
+                                            padding=ft.Padding.symmetric(horizontal=7, vertical=2),
+                                        ),
+                                        ft.Text(info["draw_date"], size=11, color="#64748B"),
                                     ],
                                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                                 ),
                                 ft.Row(
                                     [
                                         ft.Row(flat_balls, spacing=5),
-                                        ft.Container(width=1, height=40, bgcolor="#374151"),
+                                        ft.Container(width=1, height=40, bgcolor="#334155"),
                                         sp_ball,
                                     ],
                                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
@@ -1157,11 +1481,11 @@ def main(page: ft.Page):
                                     scroll=ft.ScrollMode.AUTO,
                                 ),
                             ],
-                            spacing=6,
+                            spacing=7,
                         ),
-                        bgcolor="#161B22",
-                        border=ft.Border.all(1, "#1F2937"),
-                        border_radius=10,
+                        bgcolor="#131922",
+                        border=ft.Border.all(1, "#1E293B"),
+                        border_radius=12,
                         padding=10,
                     )
                     pool_cards.append(card)
@@ -1169,9 +1493,9 @@ def main(page: ft.Page):
                 pool_cards.append(
                     ft.Container(
                         content=ft.Text("暂无开奖数据，请先点击【同步官网并验奖】", size=12, color="#6B7280"),
-                        bgcolor="#161B22",
-                        border=ft.Border.all(1, "#1F2937"),
-                        border_radius=10,
+                        bgcolor="#131922",
+                        border=ft.Border.all(1, "#1E293B"),
+                        border_radius=12,
                         padding=20,
                         alignment=ft.Alignment(0, 0),
                     )
@@ -1202,22 +1526,22 @@ def main(page: ft.Page):
                                     f"{'澳门彩' if state['source']=='am' else '香港彩'} · 最新第 {latest_period} 期",
                                     size=12,
                                     weight=ft.FontWeight.BOLD,
-                                    color="#F9FAFB",
+                                    color="#F1F5F9",
                                 ),
                                 auto_sw,
                             ],
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         ),
-                        bgcolor="#161B22",
-                        border=ft.Border.all(1, "#1F2937"),
-                        border_radius=10,
-                        padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+                        bgcolor="#131922",
+                        border=ft.Border.all(1, "#1E293B"),
+                        border_radius=12,
+                        padding=ft.Padding.symmetric(horizontal=12, vertical=6),
                     ),
                     ft.Row(
                         [
                             make_section_header("🗄️ 全量数据池", "#10B981", f"共 {total_pool} 期"),
                             ft.Dropdown(
-                                width=118,
+                                width=120,
                                 value=str(state["pool_size"]),
                                 text_size=12,
                                 content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
@@ -1242,9 +1566,9 @@ def main(page: ft.Page):
                     *pool_cards,
                     ft.Row(
                         [
-                            ft.Button("◀ 上一页", bgcolor="#1F2937", color="white", disabled=cur_page <= 0, on_click=lambda _: (state.update({"pool_page": max(0, cur_page - 1)}), render_view())),
-                            ft.Text(f"第 {cur_page + 1} / {max_page + 1} 页", size=12, color="#9CA3AF"),
-                            ft.Button("下一页 ▶", bgcolor="#1F2937", color="white", disabled=cur_page >= max_page, on_click=lambda _: (state.update({"pool_page": min(max_page, cur_page + 1)}), render_view())),
+                            ft.Button("◀ 上一页", bgcolor="#1E293B", color="white", disabled=cur_page <= 0, on_click=lambda _: (state.update({"pool_page": max(0, cur_page - 1)}), render_view())),
+                            ft.Text(f"第 {cur_page + 1} / {max_page + 1} 页", size=12, color="#94A3B8"),
+                            ft.Button("下一页 ▶", bgcolor="#1E293B", color="white", disabled=cur_page >= max_page, on_click=lambda _: (state.update({"pool_page": min(max_page, cur_page + 1)}), render_view())),
                         ],
                         alignment=ft.MainAxisAlignment.CENTER,
                         spacing=12,
@@ -1324,7 +1648,7 @@ def main(page: ft.Page):
                     _confirm_del,
                 )
 
-            # ---------- 12生肖投注选择面板 (按对应号码个数计投) ----------
+            # ---------- 12生肖投注选择面板 ----------
             zod_num_map = get_zodiac_num_map()
             zod_period_tf = ft.TextField(value=str(default_next_period), height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER, keyboard_type=ft.KeyboardType.NUMBER)
             zod_amt_tf = ft.TextField(value="10", height=38, text_size=12, content_padding=6, text_align=ft.TextAlign.CENTER, keyboard_type=ft.KeyboardType.NUMBER)
@@ -1356,8 +1680,8 @@ def main(page: ft.Page):
                 sel = state["selected_zodiacs"]
                 if z in sel:
                     sel.remove(z)
-                    zod_tile_refs[z].bgcolor = "#111827"
-                    zod_tile_refs[z].border = ft.Border.all(1, "#374151")
+                    zod_tile_refs[z].bgcolor = "#0F172A"
+                    zod_tile_refs[z].border = ft.Border.all(1, "#334155")
                 else:
                     sel.append(z)
                     zod_tile_refs[z].bgcolor = "#1E3A8A"
@@ -1378,13 +1702,13 @@ def main(page: ft.Page):
                             [
                                 ft.Row(
                                     [
-                                        ft.Text(z, size=15, weight=ft.FontWeight.BOLD, color="#F9FAFB"),
+                                        ft.Text(z, size=15, weight=ft.FontWeight.BOLD, color="#F8FAFC"),
                                         ft.Text(kind_txt, size=9, weight=ft.FontWeight.BOLD, color=kind_col),
                                     ],
                                     alignment=ft.MainAxisAlignment.CENTER,
                                     spacing=3,
                                 ),
-                                ft.Text(nums_txt or "—", size=9, color="#9CA3AF", text_align=ft.TextAlign.CENTER),
+                                ft.Text(nums_txt or "—", size=9, color="#94A3B8", text_align=ft.TextAlign.CENTER),
                             ],
                             alignment=ft.MainAxisAlignment.CENTER,
                             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
@@ -1392,9 +1716,9 @@ def main(page: ft.Page):
                         ),
                         height=56,
                         expand=True,
-                        bgcolor="#1E3A8A" if is_sel else "#111827",
-                        border=ft.Border.all(2, "#60A5FA") if is_sel else ft.Border.all(1, "#374151"),
-                        border_radius=8,
+                        bgcolor="#1E3A8A" if is_sel else "#0F172A",
+                        border=ft.Border.all(2, "#60A5FA") if is_sel else ft.Border.all(1, "#334155"),
+                        border_radius=10,
                         alignment=ft.Alignment(0, 0),
                         on_click=lambda _, zz=z: toggle_zodiac(zz),
                         ink=True,
@@ -1410,8 +1734,8 @@ def main(page: ft.Page):
             def clear_zodiacs(_):
                 state["selected_zodiacs"] = []
                 for z, bx in zod_tile_refs.items():
-                    bx.bgcolor = "#111827"
-                    bx.border = ft.Border.all(1, "#374151")
+                    bx.bgcolor = "#0F172A"
+                    bx.border = ft.Border.all(1, "#334155")
                 refresh_zod_summary()
                 page.update()
 
@@ -1476,7 +1800,7 @@ def main(page: ft.Page):
                         ft.Row(
                             [
                                 make_section_header("🐲 12生肖投注选择面板（按码数计注）", "#60A5FA"),
-                                ft.Button("清空", bgcolor="#374151", color="white", height=32, on_click=clear_zodiacs),
+                                ft.Button("清空", bgcolor="#334155", color="white", height=32, on_click=clear_zodiacs),
                             ],
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         ),
@@ -1490,7 +1814,7 @@ def main(page: ft.Page):
                             ],
                             spacing=6,
                         ),
-                        zod_summary,
+                        ft.Container(content=zod_summary, bgcolor="#0F172A", padding=8, border_radius=8),
                         ft.Button(
                             content=ft.Text("📥 生肖投注提交至【实战看板】", size=13, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
                             bgcolor="#2563EB",
@@ -1500,8 +1824,8 @@ def main(page: ft.Page):
                     ],
                     spacing=8,
                 ),
-                bgcolor="#161B22",
-                border=ft.Border.all(1, "#1F2937"),
+                bgcolor="#131922",
+                border=ft.Border.all(1, "#1E293B"),
                 border_radius=12,
                 padding=10,
             )
@@ -1650,7 +1974,7 @@ def main(page: ft.Page):
                         ft.Row(
                             [
                                 make_section_header("🔢 49个号码投注盘（质感圆球）", "#10B981"),
-                                ft.Button("清空", bgcolor="#374151", color="white", height=32, on_click=clear_numbers),
+                                ft.Button("清空", bgcolor="#334155", color="white", height=32, on_click=clear_numbers),
                             ],
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         ),
@@ -1664,18 +1988,18 @@ def main(page: ft.Page):
                             ],
                             spacing=6,
                         ),
-                        num_summary,
+                        ft.Container(content=num_summary, bgcolor="#0F172A", padding=8, border_radius=8),
                         ft.Button(
                             content=ft.Text("📥 号码投注提交至【实战看板】", size=13, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
-                            bgcolor="#10B981",
+                            bgcolor="#059669",
                             height=40,
                             on_click=on_submit_numbers,
                         ),
                     ],
                     spacing=8,
                 ),
-                bgcolor="#161B22",
-                border=ft.Border.all(1, "#1F2937"),
+                bgcolor="#131922",
+                border=ft.Border.all(1, "#1E293B"),
                 border_radius=12,
                 padding=10,
             )
@@ -1689,7 +2013,7 @@ def main(page: ft.Page):
                                 ft.Row(
                                     [
                                         new_cust_tf,
-                                        ft.Button("保存客户", bgcolor="#10B981", color="white", height=38, on_click=on_save_customer),
+                                        ft.Button("保存客户", bgcolor="#059669", color="white", height=38, on_click=on_save_customer),
                                     ],
                                     spacing=8,
                                 ),
@@ -1707,8 +2031,8 @@ def main(page: ft.Page):
                             ],
                             spacing=8,
                         ),
-                        bgcolor="#161B22",
-                        border=ft.Border.all(1, "#374151"),
+                        bgcolor="#131922",
+                        border=ft.Border.all(1, "#334155"),
                         border_radius=12,
                         padding=10,
                     ),
@@ -1808,7 +2132,7 @@ def main(page: ft.Page):
                             ),
                             ft.Row([make_labeled_control("下期期数", prd_tf), make_labeled_control("修正投注倍率", mult_tf)], spacing=8),
                             ft.Row([make_labeled_control("单码金额", amt_tf), make_labeled_control("赔率", ods_tf)], spacing=8),
-                            ft.Container(content=calc_preview, bgcolor="#111827", padding=8, border_radius=8),
+                            ft.Container(content=calc_preview, bgcolor="#0F172A", padding=8, border_radius=8),
                         ],
                         tight=True,
                         spacing=6,
@@ -1832,7 +2156,7 @@ def main(page: ft.Page):
                                 ),
                                 ft.Button(
                                     content=ft.Text("✅ 确认下期", size=12, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
-                                    bgcolor="#10B981",
+                                    bgcolor="#059669",
                                     height=38,
                                     expand=True,
                                     on_click=on_confirm_next,
@@ -1911,7 +2235,7 @@ def main(page: ft.Page):
                             ft.Text(stage_note, size=11, color="#FBBF24"),
                             ft.Row([make_labeled_control("当期期数", prd_tf), make_labeled_control("修正倍率", mult_tf)], spacing=8),
                             ft.Row([make_labeled_control("单码金额", amt_tf), make_labeled_control("赔率", ods_tf)], spacing=8),
-                            ft.Container(content=calc_preview, bgcolor="#111827", padding=8, border_radius=8),
+                            ft.Container(content=calc_preview, bgcolor="#0F172A", padding=8, border_radius=8),
                         ],
                         tight=True,
                         spacing=6,
@@ -1928,7 +2252,7 @@ def main(page: ft.Page):
                                 ),
                                 ft.Button(
                                     content=ft.Text("保存倍率修改", size=12, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
-                                    bgcolor="#10B981",
+                                    bgcolor="#059669",
                                     height=38,
                                     expand=True,
                                     on_click=on_save_edit,
@@ -2024,14 +2348,14 @@ def main(page: ft.Page):
                 [
                     ft.Button(
                         content=ft.Text("📌 实盘跟踪与挂单", size=12, weight=ft.FontWeight.BOLD, color="white", max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
-                        bgcolor="#2563EB" if sub_idx == 0 else "#1F2937",
+                        bgcolor="#2563EB" if sub_idx == 0 else "#1E293B",
                         height=40,
                         expand=True,
                         on_click=lambda _: (state.update({"board_subtab": 0}), render_view()),
                     ),
                     ft.Button(
                         content=ft.Text("📑 客户汇总与月历", size=12, weight=ft.FontWeight.BOLD, color="white", max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
-                        bgcolor="#10B981" if sub_idx == 1 else "#1F2937",
+                        bgcolor="#059669" if sub_idx == 1 else "#1E293B",
                         height=40,
                         expand=True,
                         on_click=lambda _: (state.update({"board_subtab": 1}), render_view()),
@@ -2077,7 +2401,7 @@ def main(page: ft.Page):
                         [
                             ft.Button(
                                 "确认下期" if is_wait else "确认/调倍",
-                                bgcolor="#10B981" if is_wait else "#2563EB",
+                                bgcolor="#059669" if is_wait else "#2563EB",
                                 color="white",
                                 height=30,
                                 on_click=lambda _, tk=t: open_chase_confirm_dialog(tk),
@@ -2236,6 +2560,70 @@ def main(page: ft.Page):
                         del_d_btn,
                     ])
 
+                async def on_export_excel(_):
+                    if not filtered_details:
+                        notify("当前筛选范围内暂无投注明细可导出", "#F59E0B")
+                        return
+                    try:
+                        scope_lbl = "当前彩种" if state["board_scope"] == "cur_lot" else "全彩种(澳+港)"
+                        excel_bytes = build_bet_details_excel_bytes(
+                            details=filtered_details,
+                            cust_agg=cust_agg,
+                            cal_map=cal_map,
+                            board_month=state["board_month"],
+                            scope_label=scope_lbl,
+                            cust_label=state["board_cust"],
+                        )
+                        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                        safe_cust = state["board_cust"].replace("/", "_").replace("\\", "_")
+                        fname = f"六合投注明细_{safe_cust}_{ts}.xlsx"
+
+                        save_path = await file_picker.save_file(
+                            dialog_title="导出客户投注明细表 (Excel)",
+                            file_name=fname,
+                            src_bytes=excel_bytes,
+                        )
+                        if not save_path:
+                            notify("已取消导出", "#9CA3AF")
+                            return
+                        sp_str = str(save_path)
+                        if not sp_str.startswith("/document/") and not sp_str.startswith("content://"):
+                            parent = os.path.dirname(sp_str)
+                            if parent and os.path.isdir(parent):
+                                with open(sp_str, "wb") as fp:
+                                    fp.write(excel_bytes)
+                        notify(f"✔ Excel 报表已导出：{fname} ({len(excel_bytes)/1024:.1f} KB)", "#10B981")
+                    except Exception as ex:
+                        notify(f"导出失败：{ex}", "#EF4444")
+
+                export_card = ft.Container(
+                    content=ft.Column(
+                        [
+                            make_section_header("📤 数据报表导出", "#10B981", ".xlsx 多表联动"),
+                            ft.Text(
+                                f"当前范围共 {len(filtered_details)} 笔投注明细 · 导出包含【客户投注明细】【客户周期汇总】【月历汇总】3 个工作表",
+                                size=11,
+                                color="#94A3B8",
+                            ),
+                            ft.Button(
+                                content=ft.Text("📥 导出投注明细表 (Excel)", size=13, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
+                                bgcolor="#059669",
+                                height=42,
+                                on_click=on_export_excel,
+                            ),
+                        ],
+                        spacing=8,
+                    ),
+                    gradient=ft.LinearGradient(
+                        begin=ft.Alignment(-1, -1),
+                        end=ft.Alignment(1, 1),
+                        colors=["#0F2420", "#131922"],
+                    ),
+                    border=ft.Border.all(1, "#065F46"),
+                    border_radius=12,
+                    padding=12,
+                )
+
                 sub_sections = [
                     make_section_header("👥 客户周期汇总", "#60A5FA", f"{len(cust_sum_rows)} 人"),
                     make_table(
@@ -2268,6 +2656,7 @@ def main(page: ft.Page):
                         detail_rows,
                         "暂无投注明细",
                     ),
+                    export_card,
                 ]
 
             filter_card = ft.Container(
@@ -2305,7 +2694,7 @@ def main(page: ft.Page):
                             [
                                 ft.Button(
                                     content=ft.Text("⚡ 一键自动验奖", size=13, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
-                                    bgcolor="#10B981",
+                                    bgcolor="#059669",
                                     height=38,
                                     width=200,
                                     on_click=on_manual_auto_settle,
@@ -2316,8 +2705,8 @@ def main(page: ft.Page):
                     ],
                     spacing=8,
                 ),
-                bgcolor="#161B22",
-                border=ft.Border.all(1, "#1F2937"),
+                bgcolor="#131922",
+                border=ft.Border.all(1, "#1E293B"),
                 border_radius=12,
                 padding=10,
             )
@@ -2409,8 +2798,8 @@ def main(page: ft.Page):
                     ],
                     spacing=8,
                 ),
-                bgcolor="#161B22",
-                border=ft.Border.all(1, "#1F2937"),
+                bgcolor="#131922",
+                border=ft.Border.all(1, "#1E293B"),
                 border_radius=12,
                 padding=10,
             )
@@ -2444,7 +2833,7 @@ def main(page: ft.Page):
                         ],
                         spacing=3,
                     ),
-                    bgcolor="#161B22",
+                    bgcolor="#131922",
                     border=ft.Border.all(1, col),
                     border_radius=10,
                     padding=10,
@@ -2566,8 +2955,8 @@ def main(page: ft.Page):
         page.controls.clear()
         page.navigation_bar = ft.NavigationBar(
             selected_index=state["tab_idx"],
-            bgcolor="#111827",
-            indicator_color="#1E3A8A",
+            bgcolor="#0F172A",
+            indicator_color="#1D4ED8",
             on_change=lambda e: (state.update({"tab_idx": int(e.control.selected_index)}), render_view()),
             destinations=[
                 ft.NavigationBarDestination(
