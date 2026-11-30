@@ -1,0 +1,6 @@
+flet>=0.24.0
+pandas
+numpy
+beautifulsoup4
+requests
+urllib3

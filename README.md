@@ -1,1 +1,1 @@
-# TONGJI-APP
+# LottoQuant_Mobile
