@@ -1,6 +1,3 @@
-flet>=0.24.0
+flet==1.1.4
 pandas
-numpy
-beautifulsoup4
 requests
-urllib3
