@@ -1,3 +1,5 @@
+已按你的 8 项要求与截图问题完成全面重构。以下是更新后的完整 main.py：
+
 # --- START OF FILE main.py ---
 
 import datetime
@@ -9,13 +11,16 @@ from core_common import LottoDatabase, LottoAttrClassifier, ZodiacCalendarEngine
 
 
 ZODIAC_ORDER = ["鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪"]
+POULTRY_ZODIACS = {"牛", "马", "羊", "鸡", "狗", "猪"}  # 家禽
+BEAST_ZODIACS = {"鼠", "虎", "兔", "龙", "蛇", "猴"}    # 野兽
+
 _DATA_DIR = os.getenv("FLET_APP_STORAGE_DATA") or os.getcwd()
 os.makedirs(_DATA_DIR, exist_ok=True)
 DB_PATH = os.path.join(_DATA_DIR, "lotto_ledger.db")
 
 
 # ==============================================================================
-# 1. 开奖数据解析辅助 & 颜色工具
+# 1. 开奖数据解析辅助 & 波色球渲染工具
 # ==============================================================================
 def get_wave_hex(num: int) -> str:
     try:
@@ -29,6 +34,66 @@ def get_wave_hex(num: int) -> str:
     if "绿" in c or "green" in c.lower():
         return "#10B981"
     return "#9CA3AF"
+
+
+def get_wave_gradient_colors(num: int) -> tuple:
+    """返回质感圆球渐变色 (高光浅色, 主色, 阴影深色, 外边框色)"""
+    try:
+        c = str(LottoAttrClassifier.get_color(int(num)))
+    except Exception:
+        c = ""
+    if "红" in c or "red" in c.lower():
+        return ("#F87171", "#DC2626", "#7F1D1D", "#FCA5A5")
+    if "蓝" in c or "blue" in c.lower():
+        return ("#60A5FA", "#2563EB", "#1E3A8A", "#93C5FD")
+    if "绿" in c or "green" in c.lower():
+        return ("#34D399", "#059669", "#064E3B", "#6EE7B7")
+    return ("#9CA3AF", "#4B5563", "#1F2937", "#D1D5DB")
+
+
+def make_lotto_ball(num: int, zodiac: str = "", is_special: bool = False, size: int = 32):
+    """构建带波色质感圆球，球内显示号码，球下方显示生肖文字"""
+    if num > 0:
+        hi, mid, lo, rim = get_wave_gradient_colors(num)
+        num_txt = str(num).zfill(2)
+    else:
+        hi, mid, lo, rim = "#4B5563", "#374151", "#1F2937", "#6B7280"
+        num_txt = "--"
+
+    ball = ft.Container(
+        content=ft.Text(
+            num_txt,
+            size=11 if size <= 34 else 13,
+            weight=ft.FontWeight.BOLD,
+            color="#FFFFFF",
+        ),
+        width=size,
+        height=size,
+        border_radius=size / 2,
+        alignment=ft.Alignment(0, 0),
+        gradient=ft.LinearGradient(
+            begin=ft.Alignment(-0.8, -0.8),
+            end=ft.Alignment(0.8, 0.8),
+            colors=[hi, mid, lo],
+        ),
+        border=ft.Border.all(2, "#FBBF24") if is_special else ft.Border.all(1, rim),
+    )
+    if not zodiac:
+        return ball
+    return ft.Column(
+        [
+            ball,
+            ft.Text(
+                zodiac,
+                size=10,
+                weight=ft.FontWeight.BOLD if is_special else ft.FontWeight.NORMAL,
+                color="#FBBF24" if is_special else "#D1D5DB",
+                text_align=ft.TextAlign.CENTER,
+            ),
+        ],
+        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+        spacing=2,
+    )
 
 
 def get_zodiac_num_map() -> dict:
@@ -67,12 +132,23 @@ def extract_draw_row(row) -> dict:
         ["正1", "正2", "正3", "正4", "正5", "正6"],
         ["正码1", "正码2", "正码3", "正码4", "正码5", "正码6"],
         ["号码1", "号码2", "号码3", "号码4", "号码5", "号码6"],
+        ["p1", "p2", "p3", "p4", "p5", "p6"],
+        ["num1", "num2", "num3", "num4", "num5", "num6"],
     ]
     flat_nums = []
     for grp in candidate_num_groups:
         if all(c in keys for c in grp):
             flat_nums = [safe_int(row[c], 0) for c in grp]
             break
+
+    if not flat_nums:
+        for col in ["平码", "正码", "平码号", "flat_nums", "平号"]:
+            if col in keys and str(row[col]).strip():
+                raw = str(row[col]).replace(",", " ").replace("-", " ").replace("|", " ")
+                parsed = [safe_int(tok, 0) for tok in raw.split() if tok.strip().isdigit()]
+                if len(parsed) >= 6:
+                    flat_nums = parsed[:6]
+                    break
 
     draw_date = ""
     for dc in ["开奖日期", "日期", "draw_date", "date", "开奖时间"]:
@@ -543,8 +619,12 @@ class LedgerDatabase:
 # ==============================================================================
 # 3. 通用 UI 组件
 # ==============================================================================
-def make_table(headers, rows_data, empty_hint="暂无数据"):
-    """构建支持手机横向滑动的数据表格，支持纯文本或 Flet Control 单元格"""
+def make_table(headers, rows_data, empty_hint="暂无数据", fit_width=False):
+    """
+    构建数据表格：
+    - fit_width=True 时宽度撑满容器，使行分隔线与容器右侧完全对齐
+    - fit_width=False 时支持手机横向滑动
+    """
     if not rows_data:
         return ft.Container(
             content=ft.Text(empty_hint, size=12, color="#6B7280"),
@@ -558,19 +638,22 @@ def make_table(headers, rows_data, empty_hint="暂无数据"):
     def wrap_cell(c):
         return c if isinstance(c, ft.Control) else ft.Text(str(c), size=12)
 
+    dt = ft.DataTable(
+        columns=[ft.DataColumn(ft.Text(h, size=12, weight=ft.FontWeight.BOLD, color="#9CA3AF")) for h in headers],
+        rows=[ft.DataRow(cells=[ft.DataCell(wrap_cell(c)) for c in r]) for r in rows_data],
+        column_spacing=14,
+        heading_row_height=36,
+        data_row_min_height=36,
+    )
+
+    inner = (
+        ft.Column([dt], horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+        if fit_width
+        else ft.Row([dt], scroll=ft.ScrollMode.AUTO)
+    )
+
     return ft.Container(
-        content=ft.Row(
-            [
-                ft.DataTable(
-                    columns=[ft.DataColumn(ft.Text(h, size=12, weight=ft.FontWeight.BOLD, color="#9CA3AF")) for h in headers],
-                    rows=[ft.DataRow(cells=[ft.DataCell(wrap_cell(c)) for c in r]) for r in rows_data],
-                    column_spacing=14,
-                    heading_row_height=36,
-                    data_row_min_height=36,
-                )
-            ],
-            scroll=ft.ScrollMode.AUTO,
-        ),
+        content=inner,
         bgcolor="#161B22",
         border=ft.Border.all(1, "#1F2937"),
         border_radius=8,
@@ -592,7 +675,7 @@ def make_kpi_card(title: str, value: str, sub: str = "", accent: str = "#60A5FA"
         border=ft.Border.all(1, "#1F2937"),
         border_radius=10,
         padding=10,
-        width=165,
+        expand=True,
     )
 
 
@@ -781,15 +864,15 @@ def main(page: ft.Page):
     LottoDatabase.init_db()
     LedgerDatabase.init_db()
 
-    page.title = "LottoQuant Pro · 客户实盘与盈亏总控"
+    page.title = "LottoQuant Pro · 客户管理系统"
     page.theme_mode = ft.ThemeMode.DARK
     page.bgcolor = "#0E1117"
-    page.padding = 10
+    page.padding = 0  # 由 SafeArea 与内部容器控制安全边距
 
     state = {
         "system": "home",          # home / flat / special
         "source": "am",            # am / hk
-        "tab_idx": 0,
+        "tab_idx": 0,              # 0:开奖数据 1:客户录单 2:实战看板 3:周期盈利
         "auto_sync": False,
         "pool_search": "",
         "pool_page": 0,
@@ -799,6 +882,7 @@ def main(page: ft.Page):
         "selected_numbers": [],
         "board_scope": "cur_sys",  # cur_sys / all_sys
         "board_cust": "全部",
+        "board_subtab": 0,         # 0:实盘跟踪与挂单 1:客户汇总与月历明细
         "board_month": datetime.date.today().strftime("%Y-%m"),
         "pnl_span": "30",          # 7 / 15 / 30 / 90 / all
         "pnl_scope": "cur_sys",    # cur_sys / all_sys
@@ -825,6 +909,22 @@ def main(page: ft.Page):
         else:
             dlg.open = False
             page.update()
+
+    def confirm_action_dialog(title: str, content_ctrl, confirm_text: str, confirm_color: str, on_confirm):
+        def _do(_):
+            close_dialog(dlg)
+            on_confirm()
+
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text(title, size=16, weight=ft.FontWeight.BOLD),
+            content=content_ctrl if isinstance(content_ctrl, ft.Control) else ft.Text(str(content_ctrl), size=13),
+            actions=[
+                ft.Button("取消", bgcolor="#374151", color="white", on_click=lambda _: close_dialog(dlg)),
+                ft.Button(confirm_text, bgcolor=confirm_color, color="white", on_click=_do),
+            ],
+        )
+        open_dialog(dlg)
 
     def notify(msg, color="#10B981"):
         status_text.value = msg
@@ -865,55 +965,66 @@ def main(page: ft.Page):
                 run_sync_and_settle(show_toast=False)
             render_view()
 
-        return ft.Column(
-            [
-                ft.Container(height=40),
-                ft.Text(
-                    "LottoQuant Pro\n客户投注管理 · 追号风控 · 盈亏总控台",
-                    size=21,
-                    weight=ft.FontWeight.BOLD,
-                    text_align=ft.TextAlign.CENTER,
-                    color="#F9FAFB",
-                ),
-                ft.Container(height=28),
-                ft.Container(
-                    content=ft.Column(
-                        [
-                            ft.Text("📊  平码系统", size=24, weight=ft.FontWeight.BOLD, color="#F9FAFB"),
-                            ft.Text("平码开奖数据 · 客户平肖/平码录单 · 实盘追号与盈亏", size=12, color="#9CA3AF"),
-                        ],
-                        alignment=ft.MainAxisAlignment.CENTER,
-                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+        return ft.Container(
+            content=ft.Column(
+                [
+                    ft.Container(height=40),
+                    ft.Text(
+                        "LottoQuant Pro",
+                        size=20,
+                        weight=ft.FontWeight.BOLD,
+                        text_align=ft.TextAlign.CENTER,
+                        color="#9CA3AF",
                     ),
-                    alignment=ft.Alignment(0, 0),
-                    height=145,
-                    bgcolor="#111827",
-                    border=ft.Border.all(2, "#2563EB"),
-                    border_radius=18,
-                    on_click=lambda _: enter_sys("flat"),
-                    ink=True,
-                ),
-                ft.Container(height=16),
-                ft.Container(
-                    content=ft.Column(
-                        [
-                            ft.Text("🎯  特码系统", size=24, weight=ft.FontWeight.BOLD, color="#F9FAFB"),
-                            ft.Text("特码开奖数据 · 12肖/49码录单 · 自动验奖与多维分析", size=12, color="#9CA3AF"),
-                        ],
-                        alignment=ft.MainAxisAlignment.CENTER,
-                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    ft.Text(
+                        "客户管理系统",
+                        size=30,
+                        weight=ft.FontWeight.BOLD,
+                        text_align=ft.TextAlign.CENTER,
+                        color="#F9FAFB",
                     ),
-                    alignment=ft.Alignment(0, 0),
-                    height=145,
-                    bgcolor="#111827",
-                    border=ft.Border.all(2, "#10B981"),
-                    border_radius=18,
-                    on_click=lambda _: enter_sys("special"),
-                    ink=True,
-                ),
-            ],
-            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-            scroll=ft.ScrollMode.AUTO,
+                    ft.Container(height=28),
+                    ft.Container(
+                        content=ft.Column(
+                            [
+                                ft.Text("📊  平码系统", size=24, weight=ft.FontWeight.BOLD, color="#F9FAFB"),
+                                ft.Text("平码开奖数据 · 客户平肖/平码录单 · 实盘追号与盈亏", size=12, color="#9CA3AF"),
+                            ],
+                            alignment=ft.MainAxisAlignment.CENTER,
+                            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                        alignment=ft.Alignment(0, 0),
+                        height=145,
+                        bgcolor="#111827",
+                        border=ft.Border.all(2, "#2563EB"),
+                        border_radius=18,
+                        on_click=lambda _: enter_sys("flat"),
+                        ink=True,
+                    ),
+                    ft.Container(height=16),
+                    ft.Container(
+                        content=ft.Column(
+                            [
+                                ft.Text("🎯  特码系统", size=24, weight=ft.FontWeight.BOLD, color="#F9FAFB"),
+                                ft.Text("特码开奖数据 · 12肖/49码录单 · 自动验奖与多维分析", size=12, color="#9CA3AF"),
+                            ],
+                            alignment=ft.MainAxisAlignment.CENTER,
+                            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                        alignment=ft.Alignment(0, 0),
+                        height=145,
+                        bgcolor="#111827",
+                        border=ft.Border.all(2, "#10B981"),
+                        border_radius=18,
+                        on_click=lambda _: enter_sys("special"),
+                        ink=True,
+                    ),
+                ],
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                scroll=ft.ScrollMode.AUTO,
+                expand=True,
+            ),
+            padding=14,
             expand=True,
         )
 
@@ -922,8 +1033,15 @@ def main(page: ft.Page):
         is_flat = state["system"] == "flat"
         sys_key = "flat" if is_flat else "special"
         odds_key = f"{sys_key}_global_odds"
-        default_odds = "2.1" if is_flat else "48.0"
-        cur_odds = float(LottoDatabase.get_config(odds_key, default_odds))
+        odds_lock_key = f"{sys_key}_global_odds_locked"
+        default_odds = "12" if is_flat else "48"
+
+        try:
+            cur_odds_int = int(round(float(LottoDatabase.get_config(odds_key, default_odds))))
+        except Exception:
+            cur_odds_int = int(default_odds)
+        is_odds_locked = str(LottoDatabase.get_config(odds_lock_key, "0")) == "1"
+
         df = LottoDatabase.get_records(state["source"])
         latest_period = int(df.iloc[0]["期数"]) if not df.empty else 0
         default_next_period = latest_period + 1 if latest_period > 0 else 1
@@ -931,18 +1049,54 @@ def main(page: ft.Page):
         LedgerDatabase.auto_settle_pending(state["source"], df)
 
         odds_field = ft.TextField(
-            value=f"{cur_odds:.1f}",
-            width=68,
+            value=str(cur_odds_int),
+            width=64,
             height=36,
             text_align=ft.TextAlign.CENTER,
-            border_color="#F59E0B",
+            border_color="#10B981" if is_odds_locked else "#F59E0B",
             text_size=13,
             content_padding=4,
-            on_submit=lambda e: (
-                LottoDatabase.set_config(odds_key, e.control.value),
-                notify(f"默认赔率已保存为 1:{e.control.value}"),
-            ),
+            read_only=is_odds_locked,
         )
+
+        lock_btn = ft.IconButton(
+            icon=ft.Icons.LOCK if is_odds_locked else ft.Icons.LOCK_OPEN,
+            icon_color="#10B981" if is_odds_locked else "#F59E0B",
+            icon_size=18,
+            tooltip="点击解锁修改赔率" if is_odds_locked else "输入整数后按回车锁定",
+        )
+
+        def on_odds_submit(e):
+            raw = str(e.control.value or "").strip()
+            try:
+                val_int = int(round(float(raw)))
+                if val_int <= 0:
+                    raise ValueError
+            except Exception:
+                notify("基准赔率请输入大于 0 的整数", "#EF4444")
+                return
+            LottoDatabase.set_config(odds_key, str(val_int))
+            LottoDatabase.set_config(odds_lock_key, "1")
+            odds_field.value = str(val_int)
+            odds_field.read_only = True
+            odds_field.border_color = "#10B981"
+            lock_btn.icon = ft.Icons.LOCK
+            lock_btn.icon_color = "#10B981"
+            notify(f"🔒 基准赔率已锁定为 1:{val_int}")
+
+        def on_toggle_lock(_):
+            if odds_field.read_only:
+                odds_field.read_only = False
+                odds_field.border_color = "#F59E0B"
+                lock_btn.icon = ft.Icons.LOCK_OPEN
+                lock_btn.icon_color = "#F59E0B"
+                LottoDatabase.set_config(odds_lock_key, "0")
+                notify("🔓 基准赔率已解锁，修改后按回车即可锁定", "#F59E0B")
+            else:
+                on_odds_submit(type("Ev", (), {"control": odds_field})())
+
+        odds_field.on_submit = on_odds_submit
+        lock_btn.on_click = on_toggle_lock
 
         def on_source_change(e):
             state["source"] = e.control.value
@@ -958,9 +1112,10 @@ def main(page: ft.Page):
                         ft.Button("🏠 首页", bgcolor="#4F46E5", color="white", on_click=lambda _: (state.update({"system": "home"}), render_view())),
                         ft.Text("📊 平码系统" if is_flat else "🎯 特码系统", size=15, weight=ft.FontWeight.BOLD, color="#60A5FA"),
                         ft.Dropdown(
-                            width=98,
+                            width=108,
                             value=state["source"],
                             text_size=12,
+                            content_padding=6,
                             options=[ft.dropdown.Option("am", "澳门彩"), ft.dropdown.Option("hk", "香港彩")],
                             on_select=on_source_change,
                         ),
@@ -971,9 +1126,11 @@ def main(page: ft.Page):
                     [
                         ft.Text("基准赔率 1:", color="#F59E0B", size=12, weight=ft.FontWeight.BOLD),
                         odds_field,
+                        lock_btn,
                         ft.Button("🌐 同步官网并验奖", bgcolor="#10B981", color="white", on_click=on_sync_click, expand=True),
                     ],
-                    spacing=8,
+                    spacing=4,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
                 status_text,
             ],
@@ -981,30 +1138,9 @@ def main(page: ft.Page):
         )
 
         # ======================================================================
-        # Tab 1: 开奖数据
+        # 页面 0: 开奖数据 (取消近期开奖速览，全量数据池采用波色球+生肖文字展示)
         # ======================================================================
         def build_tab_draw_data():
-            recent_rows = []
-            if not df.empty:
-                for _, r in df.head(50).iterrows():
-                    info = extract_draw_row(r)
-                    if is_flat:
-                        flat_num_str = "-".join(str(x).zfill(2) for x in info["flat_nums"]) if info["flat_nums"] else "—"
-                        flat_zod_str = "-".join(info["flat_zodiacs"]) if info["flat_zodiacs"] else "—"
-                        recent_rows.append([
-                            info["period_display"],
-                            flat_num_str,
-                            flat_zod_str,
-                            f"{str(info['sp_num']).zfill(2)}({info['sp_zod']})",
-                        ])
-                    else:
-                        recent_rows.append([
-                            info["period_display"],
-                            str(info["sp_num"]).zfill(2),
-                            info["sp_zod"],
-                            LottoAttrClassifier.get_color(info["sp_num"]),
-                        ])
-
             pool_df = df
             if not df.empty and state["pool_search"].strip():
                 kw = state["pool_search"].strip()
@@ -1017,21 +1153,59 @@ def main(page: ft.Page):
             cur_page = min(state["pool_page"], max_page)
             state["pool_page"] = cur_page
 
-            pool_rows = []
+            pool_cards = []
             if not pool_df.empty:
                 slice_df = pool_df.iloc[cur_page * p_size : (cur_page + 1) * p_size]
                 for _, r in slice_df.iterrows():
                     info = extract_draw_row(r)
-                    flat_num_str = "-".join(str(x).zfill(2) for x in info["flat_nums"]) if info["flat_nums"] else "—"
-                    flat_zod_str = "-".join(info["flat_zodiacs"]) if info["flat_zodiacs"] else "—"
-                    pool_rows.append([
-                        info["period_display"],
-                        flat_num_str,
-                        flat_zod_str,
-                        str(info["sp_num"]).zfill(2),
-                        info["sp_zod"],
-                        LottoAttrClassifier.get_color(info["sp_num"]),
-                    ])
+                    flat_balls = []
+                    for idx in range(6):
+                        f_num = info["flat_nums"][idx] if idx < len(info["flat_nums"]) else 0
+                        f_zod = info["flat_zodiacs"][idx] if idx < len(info["flat_zodiacs"]) else "—"
+                        flat_balls.append(make_lotto_ball(f_num, f_zod, is_special=False, size=31))
+
+                    sp_ball = make_lotto_ball(info["sp_num"], info["sp_zod"] or "—", is_special=True, size=32)
+
+                    card = ft.Container(
+                        content=ft.Column(
+                            [
+                                ft.Row(
+                                    [
+                                        ft.Text(f"第 {info['period_display']}", size=12, weight=ft.FontWeight.BOLD, color="#60A5FA"),
+                                        ft.Text(info["draw_date"], size=11, color="#6B7280"),
+                                    ],
+                                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                ),
+                                ft.Row(
+                                    [
+                                        ft.Row(flat_balls, spacing=5),
+                                        ft.Container(width=1, height=40, bgcolor="#374151"),
+                                        sp_ball,
+                                    ],
+                                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                    scroll=ft.ScrollMode.AUTO,
+                                ),
+                            ],
+                            spacing=6,
+                        ),
+                        bgcolor="#161B22",
+                        border=ft.Border.all(1, "#1F2937"),
+                        border_radius=10,
+                        padding=10,
+                    )
+                    pool_cards.append(card)
+            else:
+                pool_cards.append(
+                    ft.Container(
+                        content=ft.Text("暂无开奖数据，请先点击【同步官网并验奖】", size=12, color="#6B7280"),
+                        bgcolor="#161B22",
+                        border=ft.Border.all(1, "#1F2937"),
+                        border_radius=8,
+                        padding=20,
+                        alignment=ft.Alignment(0, 0),
+                    )
+                )
 
             search_tf = ft.TextField(
                 value=state["pool_search"],
@@ -1054,7 +1228,7 @@ def main(page: ft.Page):
                     ft.Container(
                         content=ft.Row(
                             [
-                                ft.Text(f"当前彩种: {'澳门彩' if state['source']=='am' else '香港彩'} | 最新第 {latest_period} 期", size=13, weight=ft.FontWeight.BOLD, color="#F9FAFB"),
+                                ft.Text(f"彩种: {'澳门彩' if state['source']=='am' else '香港彩'} · 最新 {latest_period} 期", size=12, weight=ft.FontWeight.BOLD, color="#F9FAFB"),
                                 auto_sw,
                             ],
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
@@ -1062,22 +1236,16 @@ def main(page: ft.Page):
                         bgcolor="#161B22",
                         border=ft.Border.all(1, "#1F2937"),
                         border_radius=8,
-                        padding=10,
+                        padding=ft.Padding.symmetric(horizontal=10, vertical=6),
                     ),
-                    ft.Text("📋 近期开奖速览（近50期）", weight=ft.FontWeight.BOLD, color="#60A5FA"),
-                    make_table(
-                        ["期数", "平码号", "平码生肖", "特码(肖)"] if is_flat else ["期数", "特码", "生肖", "波色"],
-                        recent_rows,
-                        "暂无开奖数据，请先点击同步官网",
-                    ),
-                    ft.Divider(color="#1F2937"),
                     ft.Row(
                         [
                             ft.Text(f"🗄️ 全量数据池（共 {total_pool} 期）", weight=ft.FontWeight.BOLD, color="#10B981"),
                             ft.Dropdown(
-                                width=85,
+                                width=90,
                                 value=str(state["pool_size"]),
                                 text_size=12,
+                                content_padding=6,
                                 options=[
                                     ft.dropdown.Option("50", "50/页"),
                                     ft.dropdown.Option("100", "100/页"),
@@ -1096,7 +1264,7 @@ def main(page: ft.Page):
                         ],
                         spacing=6,
                     ),
-                    make_table(["期数", "平码", "平肖", "特码", "特肖", "波色"], pool_rows, "无匹配期数"),
+                    *pool_cards,
                     ft.Row(
                         [
                             ft.Button("◀ 上一页", bgcolor="#1F2937", color="white", disabled=cur_page <= 0, on_click=lambda _: (state.update({"pool_page": max(0, cur_page - 1)}), render_view())),
@@ -1106,13 +1274,14 @@ def main(page: ft.Page):
                         alignment=ft.MainAxisAlignment.CENTER,
                         spacing=12,
                     ),
+                    ft.Container(height=12),
                 ],
                 scroll=ft.ScrollMode.AUTO,
-                spacing=10,
+                spacing=8,
             )
 
         # ======================================================================
-        # Tab 2: 客户录单
+        # 页面 1: 客户录单
         # ======================================================================
         def build_tab_bet_entry():
             customers = LedgerDatabase.get_customers()
@@ -1136,32 +1305,56 @@ def main(page: ft.Page):
                 on_select=lambda e: state.update({"selected_customer": e.control.value}),
             )
 
-            def on_save_customer(e):
-                ok, msg = LedgerDatabase.add_customer(new_cust_tf.value)
-                if ok:
-                    state["selected_customer"] = new_cust_tf.value.strip()
-                    notify(msg, "#10B981")
-                    render_view()
-                else:
-                    notify(msg, "#EF4444")
+            def on_save_customer(_):
+                cname_new = (new_cust_tf.value or "").strip()
+                if not cname_new:
+                    notify("请输入客户名称后再保存", "#EF4444")
+                    return
 
-            def on_del_customer(e):
+                def _confirm_save():
+                    ok, msg = LedgerDatabase.add_customer(cname_new)
+                    if ok:
+                        state["selected_customer"] = cname_new
+                        notify(msg, "#10B981")
+                        render_view()
+                    else:
+                        notify(msg, "#EF4444")
+
+                confirm_action_dialog(
+                    "确认保存客户",
+                    f"确认新增并保存投注客户【{cname_new}】？",
+                    "确认保存",
+                    "#10B981",
+                    _confirm_save,
+                )
+
+            def on_del_customer(_):
                 cname = state["selected_customer"]
                 if not cname:
                     notify("当前无选中客户", "#EF4444")
                     return
-                LedgerDatabase.delete_customer(cname)
-                state["selected_customer"] = ""
-                notify(f"已从客户列表移除 [{cname}]（历史台账保留）", "#F59E0B")
-                render_view()
+
+                def _confirm_del():
+                    LedgerDatabase.delete_customer(cname)
+                    state["selected_customer"] = ""
+                    notify(f"已从客户列表移除 [{cname}]（历史台账保留）", "#F59E0B")
+                    render_view()
+
+                confirm_action_dialog(
+                    "确认移除客户",
+                    f"确定将客户【{cname}】从快捷列表中移除吗？\n（该客户已录入的历史投注台账仍会保留）",
+                    "确认移除",
+                    "#DC2626",
+                    _confirm_del,
+                )
 
             # ---------- 12生肖投注选择面板 ----------
             zod_num_map = get_zodiac_num_map()
-            zod_default_odds = "2.1" if is_flat else "11.5"
-            zod_period_tf = ft.TextField(label="目标期数", value=str(default_next_period), width=92, height=40, text_size=12, content_padding=6)
-            zod_amt_tf = ft.TextField(label="单注金额", value="100", width=85, height=40, text_size=12, content_padding=6)
-            zod_mult_tf = ft.TextField(label="投注倍率", value="1", width=78, height=40, text_size=12, content_padding=6)
-            zod_odds_tf = ft.TextField(label="赔率", value=zod_default_odds, width=72, height=40, text_size=12, content_padding=6)
+            zod_default_odds = "2" if is_flat else "12"
+            zod_period_tf = ft.TextField(label="目标期数", value=str(default_next_period), expand=True, height=40, text_size=12, content_padding=6)
+            zod_amt_tf = ft.TextField(label="单注金额", value="100", expand=True, height=40, text_size=12, content_padding=6)
+            zod_mult_tf = ft.TextField(label="投注倍率", value="1", expand=True, height=40, text_size=12, content_padding=6)
+            zod_odds_tf = ft.TextField(label="赔率", value=zod_default_odds, expand=True, height=40, text_size=12, content_padding=6)
             zod_summary = ft.Text("", size=12, color="#FBBF24", weight=ft.FontWeight.BOLD)
 
             zod_tile_refs = {}
@@ -1178,7 +1371,7 @@ def main(page: ft.Page):
                 exp_pay = amt * mul * ods
                 zod_summary.value = (
                     f"已选 {cnt} 肖: {','.join(state['selected_zodiacs']) or '未选择'} | "
-                    f"单注 {amt*mul:.0f}元 × {cnt} = 总额 {total:.0f}元 | 中1肖派彩 {exp_pay:.0f}元"
+                    f"总额 {total:,.0f}元 | 中1肖派彩 {exp_pay:,.0f}元"
                 )
 
             def toggle_zodiac(z):
@@ -1200,17 +1393,26 @@ def main(page: ft.Page):
                 for z in ZODIAC_ORDER[r_idx : r_idx + 4]:
                     is_sel = z in state["selected_zodiacs"]
                     nums_txt = ".".join(str(n).zfill(2) for n in zod_num_map.get(z, []))
+                    kind_txt = "家禽" if z in POULTRY_ZODIACS else "野兽"
+                    kind_col = "#34D399" if z in POULTRY_ZODIACS else "#F59E0B"
                     box = ft.Container(
                         content=ft.Column(
                             [
-                                ft.Text(z, size=15, weight=ft.FontWeight.BOLD, color="#F9FAFB"),
+                                ft.Row(
+                                    [
+                                        ft.Text(z, size=15, weight=ft.FontWeight.BOLD, color="#F9FAFB"),
+                                        ft.Text(kind_txt, size=9, weight=ft.FontWeight.BOLD, color=kind_col),
+                                    ],
+                                    alignment=ft.MainAxisAlignment.CENTER,
+                                    spacing=3,
+                                ),
                                 ft.Text(nums_txt or "—", size=9, color="#9CA3AF", text_align=ft.TextAlign.CENTER),
                             ],
                             alignment=ft.MainAxisAlignment.CENTER,
                             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                             spacing=2,
                         ),
-                        height=54,
+                        height=56,
                         expand=True,
                         bgcolor="#1E3A8A" if is_sel else "#111827",
                         border=ft.Border.all(2, "#60A5FA") if is_sel else ft.Border.all(1, "#374151"),
@@ -1254,21 +1456,39 @@ def main(page: ft.Page):
                     notify("请检查期数、金额、倍率、赔率格式（须大于0）", "#EF4444")
                     return
 
-                tid = LedgerDatabase.create_bet_order(
-                    system_type=sys_key,
-                    lottery_type=state["source"],
-                    customer_name=cname,
-                    bet_category="zodiac",
-                    targets=list(state["selected_zodiacs"]),
-                    base_amount=amt,
-                    multiplier=mul,
-                    odds=ods,
-                    target_period=prd,
+                picks_copy = list(state["selected_zodiacs"])
+                total_stake = len(picks_copy) * amt * mul
+                exp_pay = amt * mul * ods
+
+                def _do_commit_zod():
+                    tid = LedgerDatabase.create_bet_order(
+                        system_type=sys_key,
+                        lottery_type=state["source"],
+                        customer_name=cname,
+                        bet_category="zodiac",
+                        targets=picks_copy,
+                        base_amount=amt,
+                        multiplier=mul,
+                        odds=ods,
+                        target_period=prd,
+                    )
+                    state["selected_zodiacs"] = []
+                    notify(f"✔ 生肖单 #{tid} 已提交至实战看板（客户：{cname}）")
+                    state["tab_idx"] = 2
+                    render_view()
+
+                confirm_content = ft.Column(
+                    [
+                        ft.Text(f"客户：{cname}  |  {'澳门彩' if state['source']=='am' else '香港彩'} · {'平码' if is_flat else '特码'}", size=13, color="#60A5FA", weight=ft.FontWeight.BOLD),
+                        ft.Text(f"目标期数：第 {prd} 期", size=12),
+                        ft.Text(f"所选生肖：{', '.join(picks_copy)}（共 {len(picks_copy)} 肖）", size=12),
+                        ft.Text(f"单注 {amt:g} 元 × {mul:g} 倍 | 赔率 1:{ods:g}", size=12),
+                        ft.Text(f"本次总投注：{total_stake:,.0f} 元 | 中1肖派彩：{exp_pay:,.0f} 元", size=13, color="#FBBF24", weight=ft.FontWeight.BOLD),
+                    ],
+                    tight=True,
+                    spacing=5,
                 )
-                state["selected_zodiacs"] = []
-                notify(f"✔ 生肖单 #{tid} 已提交至实战看板（客户：{cname}）")
-                state["tab_idx"] = 2
-                render_view()
+                confirm_action_dialog("确认提交生肖注单", confirm_content, "确认提交", "#2563EB", _do_commit_zod)
 
             zodiac_panel = ft.Container(
                 content=ft.Column(
@@ -1281,7 +1501,7 @@ def main(page: ft.Page):
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         ),
                         *zod_rows,
-                        ft.Row([zod_period_tf, zod_amt_tf, zod_mult_tf, zod_odds_tf], wrap=True, spacing=8),
+                        ft.Row([zod_period_tf, zod_amt_tf, zod_mult_tf, zod_odds_tf], spacing=6),
                         zod_summary,
                         ft.Button("📥 生肖投注提交至【实战看板】", bgcolor="#2563EB", color="white", on_click=on_submit_zodiac),
                     ],
@@ -1293,15 +1513,32 @@ def main(page: ft.Page):
                 padding=10,
             )
 
-            # ---------- 49个号码盘 ----------
-            num_default_odds = "8.0" if is_flat else "48.0"
-            num_period_tf = ft.TextField(label="目标期数", value=str(default_next_period), width=92, height=40, text_size=12, content_padding=6)
-            num_amt_tf = ft.TextField(label="单注金额", value="50", width=85, height=40, text_size=12, content_padding=6)
-            num_mult_tf = ft.TextField(label="投注倍率", value="1", width=78, height=40, text_size=12, content_padding=6)
-            num_odds_tf = ft.TextField(label="赔率", value=num_default_odds, width=72, height=40, text_size=12, content_padding=6)
+            # ---------- 49个号码盘 (质感圆球) ----------
+            num_default_odds = "8" if is_flat else str(cur_odds_int)
+            num_period_tf = ft.TextField(label="目标期数", value=str(default_next_period), expand=True, height=40, text_size=12, content_padding=6)
+            num_amt_tf = ft.TextField(label="单注金额", value="50", expand=True, height=40, text_size=12, content_padding=6)
+            num_mult_tf = ft.TextField(label="投注倍率", value="1", expand=True, height=40, text_size=12, content_padding=6)
+            num_odds_tf = ft.TextField(label="赔率", value=num_default_odds, expand=True, height=40, text_size=12, content_padding=6)
             num_summary = ft.Text("", size=12, color="#10B981", weight=ft.FontWeight.BOLD)
 
             num_tile_refs = {}
+
+            def style_num_ball(ball_ctrl, n_int: int, is_sel: bool):
+                hi, mid, lo, rim = get_wave_gradient_colors(n_int)
+                if is_sel:
+                    ball_ctrl.gradient = ft.LinearGradient(
+                        begin=ft.Alignment(-0.8, -0.8),
+                        end=ft.Alignment(0.8, 0.8),
+                        colors=["#FDE68A", "#F59E0B", "#B45309"],
+                    )
+                    ball_ctrl.border = ft.Border.all(2.5, "#FFFFFF")
+                else:
+                    ball_ctrl.gradient = ft.LinearGradient(
+                        begin=ft.Alignment(-0.8, -0.8),
+                        end=ft.Alignment(0.8, 0.8),
+                        colors=[hi, mid, lo],
+                    )
+                    ball_ctrl.border = ft.Border.all(1.5, rim)
 
             def refresh_num_summary():
                 cnt = len(state["selected_numbers"])
@@ -1316,22 +1553,19 @@ def main(page: ft.Page):
                 preview = ",".join(state["selected_numbers"][:8]) + ("…" if cnt > 8 else "")
                 num_summary.value = (
                     f"已选 {cnt} 码: {preview or '未选择'} | "
-                    f"单码 {amt*mul:.0f}元 × {cnt} = 总额 {total:.0f}元 | 中1码派彩 {exp_pay:.0f}元"
+                    f"总额 {total:,.0f}元 | 中1码派彩 {exp_pay:,.0f}元"
                 )
 
             def toggle_number(n_str):
                 sel = state["selected_numbers"]
                 num_i = int(n_str)
-                wave_c = get_wave_hex(num_i)
                 if n_str in sel:
                     sel.remove(n_str)
-                    num_tile_refs[n_str].bgcolor = "#111827"
-                    num_tile_refs[n_str].border = ft.Border.all(1, wave_c)
+                    style_num_ball(num_tile_refs[n_str], num_i, False)
                 else:
                     sel.append(n_str)
                     sel.sort()
-                    num_tile_refs[n_str].bgcolor = "#065F46"
-                    num_tile_refs[n_str].border = ft.Border.all(2, "#FBBF24")
+                    style_num_ball(num_tile_refs[n_str], num_i, True)
                 refresh_num_summary()
                 page.update()
 
@@ -1340,21 +1574,25 @@ def main(page: ft.Page):
                 row_items = []
                 for n in range(start, min(50, start + 7)):
                     n_str = str(n).zfill(2)
-                    wave_c = get_wave_hex(n)
                     is_sel = n_str in state["selected_numbers"]
-                    box = ft.Container(
-                        content=ft.Text(n_str, size=13, weight=ft.FontWeight.BOLD, color=wave_c if not is_sel else "#FFFFFF"),
+                    ball = ft.Container(
+                        content=ft.Text(n_str, size=13, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
+                        width=38,
                         height=38,
-                        expand=True,
-                        bgcolor="#065F46" if is_sel else "#111827",
-                        border=ft.Border.all(2, "#FBBF24") if is_sel else ft.Border.all(1, wave_c),
-                        border_radius=6,
+                        border_radius=19,
                         alignment=ft.Alignment(0, 0),
                         on_click=lambda _, ns=n_str: toggle_number(ns),
                         ink=True,
                     )
-                    num_tile_refs[n_str] = box
-                    row_items.append(box)
+                    style_num_ball(ball, n, is_sel)
+                    num_tile_refs[n_str] = ball
+                    row_items.append(
+                        ft.Container(
+                            content=ball,
+                            expand=True,
+                            alignment=ft.Alignment(0, 0),
+                        )
+                    )
                 num_rows.append(ft.Row(row_items, spacing=4))
 
             for tf in (num_amt_tf, num_mult_tf, num_odds_tf):
@@ -1364,9 +1602,7 @@ def main(page: ft.Page):
             def clear_numbers(_):
                 state["selected_numbers"] = []
                 for n_str, bx in num_tile_refs.items():
-                    wave_c = get_wave_hex(int(n_str))
-                    bx.bgcolor = "#111827"
-                    bx.border = ft.Border.all(1, wave_c)
+                    style_num_ball(bx, int(n_str), False)
                 refresh_num_summary()
                 page.update()
 
@@ -1389,34 +1625,52 @@ def main(page: ft.Page):
                     notify("请检查期数、金额、倍率、赔率格式（须大于0）", "#EF4444")
                     return
 
-                tid = LedgerDatabase.create_bet_order(
-                    system_type=sys_key,
-                    lottery_type=state["source"],
-                    customer_name=cname,
-                    bet_category="number",
-                    targets=list(state["selected_numbers"]),
-                    base_amount=amt,
-                    multiplier=mul,
-                    odds=ods,
-                    target_period=prd,
+                picks_copy = list(state["selected_numbers"])
+                total_stake = len(picks_copy) * amt * mul
+                exp_pay = amt * mul * ods
+
+                def _do_commit_num():
+                    tid = LedgerDatabase.create_bet_order(
+                        system_type=sys_key,
+                        lottery_type=state["source"],
+                        customer_name=cname,
+                        bet_category="number",
+                        targets=picks_copy,
+                        base_amount=amt,
+                        multiplier=mul,
+                        odds=ods,
+                        target_period=prd,
+                    )
+                    state["selected_numbers"] = []
+                    notify(f"✔ 号码单 #{tid} 已提交至实战看板（客户：{cname}）")
+                    state["tab_idx"] = 2
+                    render_view()
+
+                confirm_content = ft.Column(
+                    [
+                        ft.Text(f"客户：{cname}  |  {'澳门彩' if state['source']=='am' else '香港彩'} · {'平码' if is_flat else '特码'}", size=13, color="#10B981", weight=ft.FontWeight.BOLD),
+                        ft.Text(f"目标期数：第 {prd} 期", size=12),
+                        ft.Text(f"所选号码：{', '.join(picks_copy)}（共 {len(picks_copy)} 码）", size=12),
+                        ft.Text(f"单注 {amt:g} 元 × {mul:g} 倍 | 赔率 1:{ods:g}", size=12),
+                        ft.Text(f"本次总投注：{total_stake:,.0f} 元 | 中1码派彩：{exp_pay:,.0f} 元", size=13, color="#FBBF24", weight=ft.FontWeight.BOLD),
+                    ],
+                    tight=True,
+                    spacing=5,
                 )
-                state["selected_numbers"] = []
-                notify(f"✔ 号码单 #{tid} 已提交至实战看板（客户：{cname}）")
-                state["tab_idx"] = 2
-                render_view()
+                confirm_action_dialog("确认提交号码注单", confirm_content, "确认提交", "#10B981", _do_commit_num)
 
             number_panel = ft.Container(
                 content=ft.Column(
                     [
                         ft.Row(
                             [
-                                ft.Text("🔢 49个号码投注盘（波色标识）", size=14, weight=ft.FontWeight.BOLD, color="#10B981"),
+                                ft.Text("🔢 49个号码投注盘（质感圆球）", size=14, weight=ft.FontWeight.BOLD, color="#10B981"),
                                 ft.Button("清空号码", bgcolor="#374151", color="white", on_click=clear_numbers),
                             ],
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         ),
                         *num_rows,
-                        ft.Row([num_period_tf, num_amt_tf, num_mult_tf, num_odds_tf], wrap=True, spacing=8),
+                        ft.Row([num_period_tf, num_amt_tf, num_mult_tf, num_odds_tf], spacing=6),
                         num_summary,
                         ft.Button("📥 号码投注提交至【实战看板】", bgcolor="#10B981", color="white", on_click=on_submit_numbers),
                     ],
@@ -1458,13 +1712,14 @@ def main(page: ft.Page):
                     ),
                     zodiac_panel,
                     number_panel,
+                    ft.Container(height=12),
                 ],
                 scroll=ft.ScrollMode.AUTO,
                 spacing=12,
             )
 
         # ======================================================================
-        # Tab 3: 实战看板
+        # 页面 2: 实战看板 (解决筛选遮挡 + 增加子页面切换)
         # ======================================================================
         def open_chase_confirm_dialog(task: dict):
             t_details = LedgerDatabase.get_task_details(int(task["id"]))
@@ -1482,10 +1737,10 @@ def main(page: ft.Page):
                 suggested_mult = round(prev_mult * 2, 2)
                 suggested_period = max(default_next_period, int(last_d["target_period"]) + 1)
 
-                prd_tf = ft.TextField(label="下期投注期数", value=str(suggested_period), width=120, text_size=13)
-                mult_tf = ft.TextField(label="修正投注倍率", value=f"{suggested_mult:g}", width=120, text_size=13, border_color="#F59E0B")
-                amt_tf = ft.TextField(label="单注基准金额", value=f"{float(task['base_amount']):g}", width=120, text_size=13)
-                ods_tf = ft.TextField(label="赔率", value=f"{float(task['odds']):g}", width=100, text_size=13)
+                prd_tf = ft.TextField(label="下期投注期数", value=str(suggested_period), expand=True, text_size=13)
+                mult_tf = ft.TextField(label="修正投注倍率", value=f"{suggested_mult:g}", expand=True, text_size=13, border_color="#F59E0B")
+                amt_tf = ft.TextField(label="单注基准金额", value=f"{float(task['base_amount']):g}", expand=True, text_size=13)
+                ods_tf = ft.TextField(label="赔率", value=f"{float(task['odds']):g}", expand=True, text_size=13)
                 calc_preview = ft.Text("", size=12, color="#10B981", weight=ft.FontWeight.BOLD)
 
                 def update_calc(_=None):
@@ -1562,10 +1817,10 @@ def main(page: ft.Page):
                 )
                 open_dialog(dlg)
             else:
-                prd_tf = ft.TextField(label="当期期数", value=str(last_d["target_period"]), width=115, text_size=13)
-                mult_tf = ft.TextField(label="修正倍率", value=f"{float(last_d['multiplier']):g}", width=110, text_size=13, border_color="#F59E0B")
-                amt_tf = ft.TextField(label="单注金额", value=f"{float(last_d['base_amount']):g}", width=110, text_size=13)
-                ods_tf = ft.TextField(label="赔率", value=f"{float(last_d['odds']):g}", width=100, text_size=13)
+                prd_tf = ft.TextField(label="当期期数", value=str(last_d["target_period"]), expand=True, text_size=13)
+                mult_tf = ft.TextField(label="修正倍率", value=f"{float(last_d['multiplier']):g}", expand=True, text_size=13, border_color="#F59E0B")
+                amt_tf = ft.TextField(label="单注金额", value=f"{float(last_d['base_amount']):g}", expand=True, text_size=13)
+                ods_tf = ft.TextField(label="赔率", value=f"{float(last_d['odds']):g}", expand=True, text_size=13)
 
                 def on_save_edit(_):
                     try:
@@ -1643,187 +1898,25 @@ def main(page: ft.Page):
             win_cnt = sum(1 for d in settled_d if d["status"] == "won")
             win_rate = (win_cnt / len(settled_d) * 100) if settled_d else 0.0
 
-            summary_cards = ft.Row(
+            summary_cards = ft.Column(
                 [
-                    make_kpi_card("已结算总投注", f"{sum_stake:,.0f} 元", f"已结算 {len(settled_d)} 笔", "#60A5FA"),
-                    make_kpi_card("累计中奖派彩", f"{sum_payout:,.0f} 元", f"命中 {win_cnt} 笔 ({win_rate:.1f}%)", "#FBBF24"),
-                    make_kpi_card("客户净盈亏", f"{sum_net:+,.0f} 元", "派彩 - 已结本金", "#10B981" if sum_net >= 0 else "#EF4444"),
-                    make_kpi_card("当期在途挂单", f"{pending_amt:,.0f} 元", f"待开奖 {len(pending_d)} 笔", "#A78BFA"),
+                    ft.Row(
+                        [
+                            make_kpi_card("已结算总投注", f"{sum_stake:,.0f} 元", f"已结算 {len(settled_d)} 笔", "#60A5FA"),
+                            make_kpi_card("累计中奖派彩", f"{sum_payout:,.0f} 元", f"命中 {win_cnt} 笔 ({win_rate:.1f}%)", "#FBBF24"),
+                        ],
+                        spacing=8,
+                    ),
+                    ft.Row(
+                        [
+                            make_kpi_card("客户净盈亏", f"{sum_net:+,.0f} 元", "派彩 - 已结本金", "#10B981" if sum_net >= 0 else "#EF4444"),
+                            make_kpi_card("当期在途挂单", f"{pending_amt:,.0f} 元", f"待开奖 {len(pending_d)} 笔", "#A78BFA"),
+                        ],
+                        spacing=8,
+                    ),
                 ],
-                wrap=True,
                 spacing=8,
             )
-
-            pending_rows = []
-            for d in pending_d:
-                sys_lbl = "平" if d["system_type"] == "flat" else "特"
-                cat_lbl = "肖" if d["bet_category"] == "zodiac" else "码"
-                del_btn = ft.Button(
-                    "删除",
-                    bgcolor="#DC2626",
-                    color="white",
-                    on_click=lambda _, did=int(d["id"]): (LedgerDatabase.delete_detail(did), notify(f"已删除挂单流水 #{did}"), render_view()),
-                )
-                pending_rows.append([
-                    f"#{d['task_id']}-S{d['stage_no']}",
-                    d["customer_name"],
-                    f"{'澳' if d['lottery_type']=='am' else '港'}·{sys_lbl}{cat_lbl}",
-                    f"第{d['target_period']}期",
-                    format_targets(d["targets_json"], 14),
-                    f"{float(d['base_amount']):g}×{float(d['multiplier']):g}倍",
-                    f"{float(d['total_stake']):,.0f}元",
-                    del_btn,
-                ])
-
-            active_tasks = [t for t in filtered_tasks if t["status"] in ("active_pending", "awaiting_confirm")]
-            track_rows = []
-            for t in active_tasks:
-                sys_lbl = "平" if t["system_type"] == "flat" else "特"
-                cat_lbl = "肖" if t["bet_category"] == "zodiac" else "码"
-                is_wait = t["status"] == "awaiting_confirm"
-                st_badge = ft.Text(
-                    f"第{t['current_stage']}期未中·待确认下期" if is_wait else f"第{t['current_stage']}期·待开奖",
-                    size=12,
-                    weight=ft.FontWeight.BOLD,
-                    color="#F59E0B" if is_wait else "#60A5FA",
-                )
-                act_row = ft.Row(
-                    [
-                        ft.Button(
-                            "确认下期" if is_wait else "确认/调倍",
-                            bgcolor="#10B981" if is_wait else "#2563EB",
-                            color="white",
-                            on_click=lambda _, tk=t: open_chase_confirm_dialog(tk),
-                        ),
-                        ft.Button(
-                            "删除",
-                            bgcolor="#DC2626",
-                            color="white",
-                            on_click=lambda _, tid=int(t["id"]): (LedgerDatabase.delete_task(tid), notify(f"已删除追号任务 #{tid}"), render_view()),
-                        ),
-                    ],
-                    spacing=4,
-                )
-                track_rows.append([
-                    f"#{t['id']}",
-                    t["customer_name"],
-                    f"{'澳' if t['lottery_type']=='am' else '港'}·{sys_lbl}{cat_lbl}",
-                    format_targets(t["targets_json"], 14),
-                    f"第{t['current_stage']}期({t['current_period']})",
-                    f"{float(t['total_cost']):,.0f}元",
-                    st_badge,
-                    act_row,
-                ])
-
-            cust_agg = {}
-            for d in filtered_details:
-                cn = d["customer_name"]
-                if cn not in cust_agg:
-                    cust_agg[cn] = {"cnt": 0, "settled": 0, "won": 0, "stake": 0.0, "payout": 0.0, "pending": 0.0}
-                ca = cust_agg[cn]
-                ca["cnt"] += 1
-                if d["status"] == "pending":
-                    ca["pending"] += float(d["total_stake"])
-                else:
-                    ca["settled"] += 1
-                    ca["stake"] += float(d["total_stake"])
-                    ca["payout"] += float(d["payout"])
-                    if d["status"] == "won":
-                        ca["won"] += 1
-
-            cust_sum_rows = []
-            for cn, ca in sorted(cust_agg.items(), key=lambda x: x[1]["payout"] - x[1]["stake"], reverse=True):
-                c_net = ca["payout"] - ca["stake"]
-                wr = (ca["won"] / ca["settled"] * 100) if ca["settled"] else 0.0
-                cust_sum_rows.append([
-                    cn,
-                    f"{ca['cnt']}笔",
-                    f"{ca['stake']:,.0f}元",
-                    f"{ca['payout']:,.0f}元",
-                    ft.Text(f"{c_net:+,.0f}元", size=12, weight=ft.FontWeight.BOLD, color="#10B981" if c_net >= 0 else "#EF4444"),
-                    f"{wr:.1f}%",
-                    f"{ca['pending']:,.0f}元",
-                ])
-
-            avail_months = sorted({(d["draw_date"] or d["created_at"])[:7] for d in filtered_details if (d["draw_date"] or d["created_at"])}, reverse=True)
-            cur_m = datetime.date.today().strftime("%Y-%m")
-            if cur_m not in avail_months:
-                avail_months.insert(0, cur_m)
-            if state["board_month"] not in avail_months:
-                state["board_month"] = avail_months[0]
-
-            cal_map = {}
-            m_stake, m_payout, m_cnt = 0.0, 0.0, 0
-            for d in filtered_details:
-                dt_str = (d["draw_date"] or d["created_at"])[:10]
-                if not dt_str.startswith(state["board_month"]):
-                    continue
-                if dt_str not in cal_map:
-                    cal_map[dt_str] = {"cnt": 0, "stake": 0.0, "payout": 0.0, "pending": 0.0}
-                cal_map[dt_str]["cnt"] += 1
-                m_cnt += 1
-                if d["status"] == "pending":
-                    cal_map[dt_str]["pending"] += float(d["total_stake"])
-                else:
-                    cal_map[dt_str]["stake"] += float(d["total_stake"])
-                    cal_map[dt_str]["payout"] += float(d["payout"])
-                    m_stake += float(d["total_stake"])
-                    m_payout += float(d["payout"])
-
-            cal_rows = []
-            for dt_k in sorted(cal_map.keys(), reverse=True):
-                cm = cal_map[dt_k]
-                d_net = cm["payout"] - cm["stake"]
-                cal_rows.append([
-                    dt_k,
-                    f"{cm['cnt']}笔",
-                    f"{cm['stake']:,.0f}元",
-                    f"{cm['payout']:,.0f}元",
-                    ft.Text(f"{d_net:+,.0f}元", size=12, weight=ft.FontWeight.BOLD, color="#10B981" if d_net >= 0 else "#EF4444"),
-                    f"{cm['pending']:,.0f}元",
-                ])
-            if cal_rows:
-                m_net = m_payout - m_stake
-                cal_rows.append([
-                    ft.Text("本月合计", size=12, weight=ft.FontWeight.BOLD, color="#FBBF24"),
-                    f"{m_cnt}笔",
-                    f"{m_stake:,.0f}元",
-                    f"{m_payout:,.0f}元",
-                    ft.Text(f"{m_net:+,.0f}元", size=12, weight=ft.FontWeight.BOLD, color="#10B981" if m_net >= 0 else "#EF4444"),
-                    "—",
-                ])
-
-            detail_rows = []
-            for d in filtered_details[:120]:
-                sys_lbl = "平" if d["system_type"] == "flat" else "特"
-                cat_lbl = "肖" if d["bet_category"] == "zodiac" else "码"
-                st_map = {
-                    "pending": ("待开奖", "#60A5FA"),
-                    "won": ("已中奖", "#10B981"),
-                    "lost": ("未中奖", "#EF4444"),
-                }
-                st_txt, st_col = st_map.get(d["status"], (d["status"], "#9CA3AF"))
-                pnl_val = float(d["net_pnl"])
-                pnl_txt = "—" if d["status"] == "pending" else f"{pnl_val:+,.0f}"
-                del_d_btn = ft.Button(
-                    "删",
-                    bgcolor="#7F1D1D",
-                    color="white",
-                    on_click=lambda _, did=int(d["id"]): (LedgerDatabase.delete_detail(did), notify(f"已删除明细 #{did}"), render_view()),
-                )
-                detail_rows.append([
-                    f"#{d['task_id']}-S{d['stage_no']}",
-                    d["customer_name"],
-                    f"第{d['target_period']}期",
-                    f"{sys_lbl}{cat_lbl}:{format_targets(d['targets_json'], 12)}",
-                    f"{float(d['multiplier']):g}x",
-                    f"{float(d['total_stake']):,.0f}",
-                    ft.Text(st_txt, size=12, color=st_col, weight=ft.FontWeight.BOLD),
-                    d["hit_detail"] or "—",
-                    f"{float(d['payout']):,.0f}",
-                    ft.Text(pnl_txt, size=12, color="#10B981" if pnl_val > 0 else ("#EF4444" if pnl_val < 0 else "#9CA3AF")),
-                    del_d_btn,
-                ])
 
             def on_manual_auto_settle(_):
                 settled, w, l = LedgerDatabase.auto_settle_pending(state["source"], df)
@@ -1833,34 +1926,92 @@ def main(page: ft.Page):
                     notify(f"⚡ 自动验奖完成：结算 {settled} 笔（中奖 {w} / 未中 {l}）", "#10B981")
                     render_view()
 
-            return ft.Column(
+            # 子页面切换按钮
+            sub_idx = state["board_subtab"]
+            sub_switcher = ft.Row(
                 [
-                    ft.Row(
-                        [
-                            ft.Dropdown(
-                                label="看板口径",
-                                width=120,
-                                value=state["board_scope"],
-                                text_size=12,
-                                options=[
-                                    ft.dropdown.Option("cur_sys", "当前彩种系统"),
-                                    ft.dropdown.Option("all_sys", "全系统汇总"),
-                                ],
-                                on_select=lambda e: (state.update({"board_scope": e.control.value}), render_view()),
-                            ),
-                            ft.Dropdown(
-                                label="客户筛选",
-                                width=120,
-                                value=state["board_cust"],
-                                text_size=12,
-                                options=[ft.dropdown.Option(c, c) for c in cust_opts],
-                                on_select=lambda e: (state.update({"board_cust": e.control.value}), render_view()),
-                            ),
-                            ft.Button("⚡ 一键自动验奖", bgcolor="#10B981", color="white", on_click=on_manual_auto_settle),
-                        ],
-                        wrap=True,
-                        spacing=8,
+                    ft.Button(
+                        "📌 实盘跟踪与挂单",
+                        bgcolor="#2563EB" if sub_idx == 0 else "#1F2937",
+                        color="white",
+                        expand=True,
+                        on_click=lambda _: (state.update({"board_subtab": 0}), render_view()),
                     ),
+                    ft.Button(
+                        "📑 客户汇总与月历明细",
+                        bgcolor="#10B981" if sub_idx == 1 else "#1F2937",
+                        color="white",
+                        expand=True,
+                        on_click=lambda _: (state.update({"board_subtab": 1}), render_view()),
+                    ),
+                ],
+                spacing=8,
+            )
+
+            sub_sections = []
+            if sub_idx == 0:
+                pending_rows = []
+                for d in pending_d:
+                    sys_lbl = "平" if d["system_type"] == "flat" else "特"
+                    cat_lbl = "肖" if d["bet_category"] == "zodiac" else "码"
+                    del_btn = ft.Button(
+                        "删除",
+                        bgcolor="#DC2626",
+                        color="white",
+                        on_click=lambda _, did=int(d["id"]): (LedgerDatabase.delete_detail(did), notify(f"已删除挂单流水 #{did}"), render_view()),
+                    )
+                    pending_rows.append([
+                        f"#{d['task_id']}-S{d['stage_no']}",
+                        d["customer_name"],
+                        f"{'澳' if d['lottery_type']=='am' else '港'}·{sys_lbl}{cat_lbl}",
+                        f"第{d['target_period']}期",
+                        format_targets(d["targets_json"], 14),
+                        f"{float(d['base_amount']):g}×{float(d['multiplier']):g}倍",
+                        f"{float(d['total_stake']):,.0f}元",
+                        del_btn,
+                    ])
+
+                active_tasks = [t for t in filtered_tasks if t["status"] in ("active_pending", "awaiting_confirm")]
+                track_rows = []
+                for t in active_tasks:
+                    sys_lbl = "平" if t["system_type"] == "flat" else "特"
+                    cat_lbl = "肖" if t["bet_category"] == "zodiac" else "码"
+                    is_wait = t["status"] == "awaiting_confirm"
+                    st_badge = ft.Text(
+                        f"第{t['current_stage']}期未中·待确认下期" if is_wait else f"第{t['current_stage']}期·待开奖",
+                        size=12,
+                        weight=ft.FontWeight.BOLD,
+                        color="#F59E0B" if is_wait else "#60A5FA",
+                    )
+                    act_row = ft.Row(
+                        [
+                            ft.Button(
+                                "确认下期" if is_wait else "确认/调倍",
+                                bgcolor="#10B981" if is_wait else "#2563EB",
+                                color="white",
+                                on_click=lambda _, tk=t: open_chase_confirm_dialog(tk),
+                            ),
+                            ft.Button(
+                                "删除",
+                                bgcolor="#DC2626",
+                                color="white",
+                                on_click=lambda _, tid=int(t["id"]): (LedgerDatabase.delete_task(tid), notify(f"已删除追号任务 #{tid}"), render_view()),
+                            ),
+                        ],
+                        spacing=4,
+                    )
+                    track_rows.append([
+                        f"#{t['id']}",
+                        t["customer_name"],
+                        f"{'澳' if t['lottery_type']=='am' else '港'}·{sys_lbl}{cat_lbl}",
+                        format_targets(t["targets_json"], 14),
+                        f"第{t['current_stage']}期({t['current_period']})",
+                        f"{float(t['total_cost']):,.0f}元",
+                        st_badge,
+                        act_row,
+                    ])
+
+                sub_sections = [
                     ft.Text("📊 全周期投注汇总（已结算与挂单分离勾稽）", weight=ft.FontWeight.BOLD, color="#60A5FA"),
                     summary_cards,
                     ft.Text("🎯 实盘单据跟踪明细（进行中任务 · 未中确认下期可调倍率）", weight=ft.FontWeight.BOLD, color="#FBBF24"),
@@ -1875,6 +2026,120 @@ def main(page: ft.Page):
                         pending_rows,
                         "当前无待开奖挂单",
                     ),
+                ]
+            else:
+                # 子页面 1: 客户周期汇总 + 客户月历汇总 + 客户投注明细表
+                cust_agg = {}
+                for d in filtered_details:
+                    cn = d["customer_name"]
+                    if cn not in cust_agg:
+                        cust_agg[cn] = {"cnt": 0, "settled": 0, "won": 0, "stake": 0.0, "payout": 0.0, "pending": 0.0}
+                    ca = cust_agg[cn]
+                    ca["cnt"] += 1
+                    if d["status"] == "pending":
+                        ca["pending"] += float(d["total_stake"])
+                    else:
+                        ca["settled"] += 1
+                        ca["stake"] += float(d["total_stake"])
+                        ca["payout"] += float(d["payout"])
+                        if d["status"] == "won":
+                            ca["won"] += 1
+
+                cust_sum_rows = []
+                for cn, ca in sorted(cust_agg.items(), key=lambda x: x[1]["payout"] - x[1]["stake"], reverse=True):
+                    c_net = ca["payout"] - ca["stake"]
+                    wr = (ca["won"] / ca["settled"] * 100) if ca["settled"] else 0.0
+                    cust_sum_rows.append([
+                        cn,
+                        f"{ca['cnt']}笔",
+                        f"{ca['stake']:,.0f}元",
+                        f"{ca['payout']:,.0f}元",
+                        ft.Text(f"{c_net:+,.0f}元", size=12, weight=ft.FontWeight.BOLD, color="#10B981" if c_net >= 0 else "#EF4444"),
+                        f"{wr:.1f}%",
+                        f"{ca['pending']:,.0f}元",
+                    ])
+
+                avail_months = sorted({(d["draw_date"] or d["created_at"])[:7] for d in filtered_details if (d["draw_date"] or d["created_at"])}, reverse=True)
+                cur_m = datetime.date.today().strftime("%Y-%m")
+                if cur_m not in avail_months:
+                    avail_months.insert(0, cur_m)
+                if state["board_month"] not in avail_months:
+                    state["board_month"] = avail_months[0]
+
+                cal_map = {}
+                m_stake, m_payout, m_cnt = 0.0, 0.0, 0
+                for d in filtered_details:
+                    dt_str = (d["draw_date"] or d["created_at"])[:10]
+                    if not dt_str.startswith(state["board_month"]):
+                        continue
+                    if dt_str not in cal_map:
+                        cal_map[dt_str] = {"cnt": 0, "stake": 0.0, "payout": 0.0, "pending": 0.0}
+                    cal_map[dt_str]["cnt"] += 1
+                    m_cnt += 1
+                    if d["status"] == "pending":
+                        cal_map[dt_str]["pending"] += float(d["total_stake"])
+                    else:
+                        cal_map[dt_str]["stake"] += float(d["total_stake"])
+                        cal_map[dt_str]["payout"] += float(d["payout"])
+                        m_stake += float(d["total_stake"])
+                        m_payout += float(d["payout"])
+
+                cal_rows = []
+                for dt_k in sorted(cal_map.keys(), reverse=True):
+                    cm = cal_map[dt_k]
+                    d_net = cm["payout"] - cm["stake"]
+                    cal_rows.append([
+                        dt_k,
+                        f"{cm['cnt']}笔",
+                        f"{cm['stake']:,.0f}元",
+                        f"{cm['payout']:,.0f}元",
+                        ft.Text(f"{d_net:+,.0f}元", size=12, weight=ft.FontWeight.BOLD, color="#10B981" if d_net >= 0 else "#EF4444"),
+                        f"{cm['pending']:,.0f}元",
+                    ])
+                if cal_rows:
+                    m_net = m_payout - m_stake
+                    cal_rows.append([
+                        ft.Text("本月合计", size=12, weight=ft.FontWeight.BOLD, color="#FBBF24"),
+                        f"{m_cnt}笔",
+                        f"{m_stake:,.0f}元",
+                        f"{m_payout:,.0f}元",
+                        ft.Text(f"{m_net:+,.0f}元", size=12, weight=ft.FontWeight.BOLD, color="#10B981" if m_net >= 0 else "#EF4444"),
+                        "—",
+                    ])
+
+                detail_rows = []
+                for d in filtered_details[:120]:
+                    sys_lbl = "平" if d["system_type"] == "flat" else "特"
+                    cat_lbl = "肖" if d["bet_category"] == "zodiac" else "码"
+                    st_map = {
+                        "pending": ("待开奖", "#60A5FA"),
+                        "won": ("已中奖", "#10B981"),
+                        "lost": ("未中奖", "#EF4444"),
+                    }
+                    st_txt, st_col = st_map.get(d["status"], (d["status"], "#9CA3AF"))
+                    pnl_val = float(d["net_pnl"])
+                    pnl_txt = "—" if d["status"] == "pending" else f"{pnl_val:+,.0f}"
+                    del_d_btn = ft.Button(
+                        "删",
+                        bgcolor="#7F1D1D",
+                        color="white",
+                        on_click=lambda _, did=int(d["id"]): (LedgerDatabase.delete_detail(did), notify(f"已删除明细 #{did}"), render_view()),
+                    )
+                    detail_rows.append([
+                        f"#{d['task_id']}-S{d['stage_no']}",
+                        d["customer_name"],
+                        f"第{d['target_period']}期",
+                        f"{sys_lbl}{cat_lbl}:{format_targets(d['targets_json'], 12)}",
+                        f"{float(d['multiplier']):g}x",
+                        f"{float(d['total_stake']):,.0f}",
+                        ft.Text(st_txt, size=12, color=st_col, weight=ft.FontWeight.BOLD),
+                        d["hit_detail"] or "—",
+                        f"{float(d['payout']):,.0f}",
+                        ft.Text(pnl_txt, size=12, color="#10B981" if pnl_val > 0 else ("#EF4444" if pnl_val < 0 else "#9CA3AF")),
+                        del_d_btn,
+                    ])
+
+                sub_sections = [
                     ft.Text("👥 客户周期汇总", weight=ft.FontWeight.BOLD, color="#60A5FA"),
                     make_table(
                         ["客户", "总单数", "已结投入", "总派彩", "客户净盈亏", "胜率", "在途挂单"],
@@ -1885,9 +2150,10 @@ def main(page: ft.Page):
                         [
                             ft.Text("📅 客户月历汇总", weight=ft.FontWeight.BOLD, color="#10B981"),
                             ft.Dropdown(
-                                width=115,
+                                width=120,
                                 value=state["board_month"],
                                 text_size=12,
+                                content_padding=6,
                                 options=[ft.dropdown.Option(m, m) for m in avail_months],
                                 on_select=lambda e: (state.update({"board_month": e.control.value}), render_view()),
                             ),
@@ -1905,13 +2171,47 @@ def main(page: ft.Page):
                         detail_rows,
                         "暂无投注明细",
                     ),
+                ]
+
+            return ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Dropdown(
+                                label="看板口径",
+                                expand=True,
+                                value=state["board_scope"],
+                                text_size=12,
+                                content_padding=6,
+                                options=[
+                                    ft.dropdown.Option("cur_sys", "当前彩种系统"),
+                                    ft.dropdown.Option("all_sys", "全系统汇总"),
+                                ],
+                                on_select=lambda e: (state.update({"board_scope": e.control.value}), render_view()),
+                            ),
+                            ft.Dropdown(
+                                label="客户筛选",
+                                expand=True,
+                                value=state["board_cust"],
+                                text_size=12,
+                                content_padding=6,
+                                options=[ft.dropdown.Option(c, c) for c in cust_opts],
+                                on_select=lambda e: (state.update({"board_cust": e.control.value}), render_view()),
+                            ),
+                        ],
+                        spacing=8,
+                    ),
+                    ft.Button("⚡ 一键自动验奖", bgcolor="#10B981", color="white", on_click=on_manual_auto_settle),
+                    sub_switcher,
+                    *sub_sections,
+                    ft.Container(height=12),
                 ],
                 scroll=ft.ScrollMode.AUTO,
                 spacing=10,
             )
 
         # ======================================================================
-        # Tab 4: 周期盈利 (AI多维度客户投注分析引擎)
+        # 页面 3: 周期盈利 (解决筛选遮挡 + TOP10 右对齐)
         # ======================================================================
         def build_tab_profit_ai():
             scope_sys = sys_key if state["pnl_scope"] == "cur_sys" else "all"
@@ -1936,14 +2236,23 @@ def main(page: ft.Page):
 
             ai = ProfitAnalyticsAI.analyze(raw_details, raw_tasks)
 
-            kpi_row = ft.Row(
+            kpi_row = ft.Column(
                 [
-                    make_kpi_card("已结总流水", f"{ai['total_stake']:,.0f}元", f"结算 {ai['settled_cnt']} 笔", "#60A5FA"),
-                    make_kpi_card("总派彩金额", f"{ai['total_payout']:,.0f}元", f"返奖率 {ai['rtp']:.1f}%", "#FBBF24"),
-                    make_kpi_card("客户净盈亏", f"{ai['client_net']:+,.0f}元", f"胜率 {ai['win_rate']:.1f}%", "#10B981" if ai["client_net"] >= 0 else "#EF4444"),
-                    make_kpi_card("平台/庄家收支", f"{ai['house_net']:+,.0f}元", f"在途 {ai['pending_stake']:,.0f}元", "#10B981" if ai["house_net"] >= 0 else "#EF4444"),
+                    ft.Row(
+                        [
+                            make_kpi_card("已结总流水", f"{ai['total_stake']:,.0f}元", f"结算 {ai['settled_cnt']} 笔", "#60A5FA"),
+                            make_kpi_card("总派彩金额", f"{ai['total_payout']:,.0f}元", f"返奖率 {ai['rtp']:.1f}%", "#FBBF24"),
+                        ],
+                        spacing=8,
+                    ),
+                    ft.Row(
+                        [
+                            make_kpi_card("客户净盈亏", f"{ai['client_net']:+,.0f}元", f"胜率 {ai['win_rate']:.1f}%", "#10B981" if ai["client_net"] >= 0 else "#EF4444"),
+                            make_kpi_card("平台/庄家收支", f"{ai['house_net']:+,.0f}元", f"在途 {ai['pending_stake']:,.0f}元", "#10B981" if ai["house_net"] >= 0 else "#EF4444"),
+                        ],
+                        spacing=8,
+                    ),
                 ],
-                wrap=True,
                 spacing=8,
             )
 
@@ -2021,9 +2330,10 @@ def main(page: ft.Page):
                         [
                             ft.Dropdown(
                                 label="分析周期",
-                                width=105,
+                                expand=True,
                                 value=state["pnl_span"],
                                 text_size=12,
+                                content_padding=6,
                                 options=[
                                     ft.dropdown.Option("7", "近7天"),
                                     ft.dropdown.Option("15", "近15天"),
@@ -2035,26 +2345,27 @@ def main(page: ft.Page):
                             ),
                             ft.Dropdown(
                                 label="数据口径",
-                                width=110,
+                                expand=True,
                                 value=state["pnl_scope"],
                                 text_size=12,
+                                content_padding=6,
                                 options=[
                                     ft.dropdown.Option("cur_sys", "当前彩种系统"),
                                     ft.dropdown.Option("all_sys", "全系统合并"),
                                 ],
                                 on_select=lambda e: (state.update({"pnl_scope": e.control.value}), render_view()),
                             ),
-                            ft.Dropdown(
-                                label="指定客户",
-                                width=110,
-                                value=state["pnl_cust"],
-                                text_size=12,
-                                options=[ft.dropdown.Option(c, c) for c in cust_opts],
-                                on_select=lambda e: (state.update({"pnl_cust": e.control.value}), render_view()),
-                            ),
                         ],
-                        wrap=True,
                         spacing=8,
+                    ),
+                    ft.Dropdown(
+                        label="指定客户",
+                        expand=True,
+                        value=state["pnl_cust"],
+                        text_size=12,
+                        content_padding=6,
+                        options=[ft.dropdown.Option(c, c) for c in cust_opts],
+                        on_select=lambda e: (state.update({"pnl_cust": e.control.value}), render_view()),
                     ),
                     kpi_row,
                     ft.Text("🤖 AI 多维智能诊断与风控建议", weight=ft.FontWeight.BOLD, color="#FBBF24"),
@@ -2082,46 +2393,74 @@ def main(page: ft.Page):
                         ["目标(肖/码)", "被投次数", "累计单注投入"],
                         hot_rows,
                         "暂无目标统计",
+                        fit_width=True,
                     ),
+                    ft.Container(height=12),
                 ],
                 scroll=ft.ScrollMode.AUTO,
                 spacing=10,
             )
 
-        # Flet 1.0 Tabs + TabBar + TabBarView 结构
-        tabs = ft.Tabs(
-            selected_index=state["tab_idx"],
-            length=4,
-            expand=True,
-            on_change=lambda e: state.update({"tab_idx": int(e.control.selected_index)}),
+        page_builders = [
+            build_tab_draw_data,
+            build_tab_bet_entry,
+            build_tab_live_board,
+            build_tab_profit_ai,
+        ]
+        active_idx = max(0, min(3, int(state["tab_idx"])))
+        active_content = page_builders[active_idx]()
+
+        return ft.Container(
             content=ft.Column(
-                expand=True,
-                controls=[
-                    ft.TabBar(
-                        tabs=[
-                            ft.Tab(label="开奖数据"),
-                            ft.Tab(label="客户录单"),
-                            ft.Tab(label="实战看板"),
-                            ft.Tab(label="周期盈利"),
-                        ]
-                    ),
-                    ft.TabBarView(
-                        expand=True,
-                        controls=[
-                            ft.Container(content=build_tab_draw_data(), padding=ft.Padding.only(top=8), expand=True),
-                            ft.Container(content=build_tab_bet_entry(), padding=ft.Padding.only(top=8), expand=True),
-                            ft.Container(content=build_tab_live_board(), padding=ft.Padding.only(top=8), expand=True),
-                            ft.Container(content=build_tab_profit_ai(), padding=ft.Padding.only(top=8), expand=True),
-                        ],
-                    ),
+                [
+                    top_bar,
+                    ft.Divider(color="#1F2937", height=1),
+                    ft.Container(content=active_content, expand=True),
                 ],
+                expand=True,
+                spacing=6,
             ),
+            padding=ft.Padding.symmetric(horizontal=10, vertical=4),
+            expand=True,
         )
-        return ft.Column([top_bar, ft.Divider(color="#1F2937"), tabs], expand=True)
 
     def render_view():
         page.controls.clear()
-        page.add(build_home_view() if state["system"] == "home" else build_system_view())
+        if state["system"] == "home":
+            page.navigation_bar = None
+            body = build_home_view()
+        else:
+            page.navigation_bar = ft.NavigationBar(
+                selected_index=state["tab_idx"],
+                bgcolor="#111827",
+                indicator_color="#1E3A8A",
+                on_change=lambda e: (state.update({"tab_idx": int(e.control.selected_index)}), render_view()),
+                destinations=[
+                    ft.NavigationBarDestination(
+                        icon=ft.Icons.ASSESSMENT_OUTLINED,
+                        selected_icon=ft.Icons.ASSESSMENT,
+                        label="开奖数据",
+                    ),
+                    ft.NavigationBarDestination(
+                        icon=ft.Icons.EDIT_NOTE_OUTLINED,
+                        selected_icon=ft.Icons.EDIT_NOTE,
+                        label="客户录单",
+                    ),
+                    ft.NavigationBarDestination(
+                        icon=ft.Icons.SHIELD_OUTLINED,
+                        selected_icon=ft.Icons.SHIELD,
+                        label="实战看板",
+                    ),
+                    ft.NavigationBarDestination(
+                        icon=ft.Icons.MONETIZATION_ON_OUTLINED,
+                        selected_icon=ft.Icons.MONETIZATION_ON,
+                        label="周期盈利",
+                    ),
+                ],
+            )
+            body = build_system_view()
+
+        page.add(ft.SafeArea(content=body, expand=True))
         page.update()
 
     render_view()
@@ -2132,3 +2471,22 @@ if __name__ == "__main__":
         ft.run(main)
     else:
         ft.app(target=main)
+
+本次 8 项修正清单核对
+
+1.  底部导航栏：采用 page.navigation_bar = ft.NavigationBar(...)（参照图1样式），将
+    开奖数据、客户录单、实战看板、周期盈利 固定在屏幕最下方。
+2.  上下防遮挡修复：全局启用 ft.SafeArea(..., expand=True) 并配合 NavigationBar，彻底避开 Android
+    顶部状态栏与底部虚拟按键区；页面底部额外保留缓冲空间。
+3.  首页标题调整：首页标题已改为居中的大号 客户管理系统。
+4.  开奖数据重塑：移除近50期速览模块；全量数据池改为使用 波色质感圆球 展示号码（球内显示号码、球正下方显示对应生肖，特码带金环区分）。
+5.  客户录单优化：
+      - 保存客户 与 移除客户 均增加二次确认弹窗；
+      - 12生肖面板 增加 家禽 / 野兽 小字标识，目标期数/单注金额/投注倍率/赔率排在 同一行，提交至实战看板前弹出二次确认明细；
+      - 49号码盘 改为 质感圆球，目标期数/单注金额/投注倍率/赔率排在 同一行，提交至实战看板前同样弹出二次确认明细。
+6.  实战看板重构：修正 看板口径 与 客户筛选 下拉框宽度（expand=True 不再遮挡）；新增子页面切换（实盘跟踪与挂单 /
+    客户汇总与月历明细），将客户周期汇总、客户月历汇总、客户投注明细表归入第二个子页面。
+7.  周期盈利排版修复：分析周期、数据口径、指定客户 采用自适应 expand=True 分行排布，不再挤压截断；客户高频重仓目标 Top10 表格启用
+    fit_width=True，行分隔线与容器右侧完全对齐。
+8.  基准赔率整数锁定：左上角基准赔率取消 .0
+    小数显示，输入整数按回车即自动持久化保存并锁定为只读状态（附带锁图标可按需解锁再改），下次打开直接显示锁定后的整数。
