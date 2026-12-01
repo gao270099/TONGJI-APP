@@ -759,7 +759,6 @@ class LedgerDatabase:
 
     @staticmethod
     def archive_won_task(task_id: int):
-        """中奖归档：将已中奖任务标记为已归档，自动从实盘跟踪挂单列表清除，同时保留全部流水与盈亏"""
         now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with LedgerDatabase._conn() as conn:
             conn.execute("UPDATE bet_tasks SET status = 'won_archived', updated_at = ? WHERE id = ?", (now, task_id))
@@ -912,28 +911,31 @@ class LedgerDatabase:
 
 
 # ==============================================================================
-# 4. 通用 UI 组件
+# 4. 通用 UI 组件（简洁大气高可读暗夜风格）
 # ==============================================================================
-def make_table(headers, rows_data, empty_hint="暂无数据", fit_width=False):
+def make_table(headers, rows_data, empty_hint="暂无数据", fit_width=False, col_spacing: int = 10):
     if not rows_data:
         return ft.Container(
-            content=ft.Text(empty_hint, size=12, color="#6B7280"),
-            bgcolor="#131922",
-            border=ft.Border.all(1, "#1F2937"),
-            border_radius=12,
-            padding=18,
+            content=ft.Text(empty_hint, size=12, color="#64748B"),
+            bgcolor="#111824",
+            border=ft.Border.all(1, "#1E293B"),
+            border_radius=14,
+            padding=20,
             alignment=ft.Alignment(0, 0),
         )
 
     def wrap_cell(c):
-        return c if isinstance(c, ft.Control) else ft.Text(str(c), size=12, color="#E5E7EB")
+        return c if isinstance(c, ft.Control) else ft.Text(str(c), size=12, color="#E2E8F0")
 
     dt = ft.DataTable(
         columns=[ft.DataColumn(ft.Text(h, size=11, weight=ft.FontWeight.BOLD, color="#94A3B8")) for h in headers],
         rows=[ft.DataRow(cells=[ft.DataCell(wrap_cell(c)) for c in r]) for r in rows_data],
-        column_spacing=11,
-        heading_row_height=34,
-        data_row_min_height=38,
+        heading_row_color="#182234",
+        column_spacing=col_spacing,
+        horizontal_margin=10,
+        heading_row_height=36,
+        data_row_min_height=40,
+        divider_thickness=0.6,
     )
 
     inner = (
@@ -944,10 +946,10 @@ def make_table(headers, rows_data, empty_hint="暂无数据", fit_width=False):
 
     return ft.Container(
         content=inner,
-        bgcolor="#131922",
+        bgcolor="#111824",
         border=ft.Border.all(1, "#1E293B"),
-        border_radius=12,
-        padding=4,
+        border_radius=14,
+        clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
     )
 
 
@@ -957,30 +959,29 @@ def make_kpi_card(title: str, value: str, sub: str = "", accent: str = "#60A5FA"
             [
                 ft.Row(
                     [
-                        ft.Container(width=3, height=12, bgcolor=accent, border_radius=2),
-                        ft.Text(title, size=11, color="#94A3B8"),
+                        ft.Container(width=3, height=13, bgcolor=accent, border_radius=2),
+                        ft.Text(title, size=11, color="#94A3B8", weight=ft.FontWeight.W_500),
                     ],
                     spacing=6,
                 ),
-                ft.Text(value, size=18, weight=ft.FontWeight.BOLD, color=accent),
+                ft.Text(value, size=19, weight=ft.FontWeight.BOLD, color=accent),
                 ft.Text(sub, size=10, color="#64748B") if sub else ft.Container(height=0),
             ],
-            spacing=3,
+            spacing=4,
         ),
         gradient=ft.LinearGradient(
             begin=ft.Alignment(-1, -1),
             end=ft.Alignment(1, 1),
-            colors=["#172030", "#111827"],
+            colors=["#182235", "#0F1623"],
         ),
         border=ft.Border.all(1, "#1E293B"),
-        border_radius=12,
-        padding=12,
+        border_radius=14,
+        padding=13,
         expand=True,
     )
 
 
 def make_clear_pill(on_click_fn, disabled: bool = False):
-    """紧凑的一键清除操作徽章按钮"""
     fg = "#FCA5A5" if not disabled else "#64748B"
     return ft.Container(
         content=ft.Row(
@@ -991,10 +992,10 @@ def make_clear_pill(on_click_fn, disabled: bool = False):
             spacing=3,
             tight=True,
         ),
-        bgcolor="#450A0A" if not disabled else "#1E293B",
-        border=ft.Border.all(1, "#991B1B" if not disabled else "#334155"),
-        border_radius=8,
-        padding=ft.Padding.symmetric(horizontal=8, vertical=4),
+        bgcolor="#450A0A" if not disabled else "#182130",
+        border=ft.Border.all(1, "#991B1B" if not disabled else "#283548"),
+        border_radius=9,
+        padding=ft.Padding.symmetric(horizontal=9, vertical=5),
         on_click=None if disabled else on_click_fn,
         ink=not disabled,
     )
@@ -1006,10 +1007,10 @@ def make_section_header(title: str, accent: str = "#60A5FA", right_badge: str = 
         right_items.append(
             ft.Container(
                 content=ft.Text(right_badge, size=11, color="#CBD5E1", weight=ft.FontWeight.BOLD),
-                bgcolor="#1E293B",
+                bgcolor="#182234",
                 border=ft.Border.all(1, "#334155"),
                 border_radius=12,
-                padding=ft.Padding.symmetric(horizontal=8, vertical=2),
+                padding=ft.Padding.symmetric(horizontal=9, vertical=3),
             )
         )
     if right_action is not None:
@@ -1018,8 +1019,8 @@ def make_section_header(title: str, accent: str = "#60A5FA", right_badge: str = 
     items = [
         ft.Row(
             [
-                ft.Container(width=4, height=15, bgcolor=accent, border_radius=2),
-                ft.Text(title, size=14, weight=ft.FontWeight.BOLD, color="#F1F5F9"),
+                ft.Container(width=4, height=16, bgcolor=accent, border_radius=2),
+                ft.Text(title, size=14, weight=ft.FontWeight.BOLD, color="#F8FAFC"),
             ],
             spacing=8,
         )
@@ -1033,8 +1034,8 @@ def make_status_pill(text: str, fg: str, bg: str):
     return ft.Container(
         content=ft.Text(text, size=11, weight=ft.FontWeight.BOLD, color=fg),
         bgcolor=bg,
-        border_radius=6,
-        padding=ft.Padding.symmetric(horizontal=7, vertical=3),
+        border_radius=8,
+        padding=ft.Padding.symmetric(horizontal=8, vertical=3),
     )
 
 
@@ -1046,6 +1047,25 @@ def make_labeled_control(label: str, ctrl: ft.Control):
         ],
         spacing=4,
         expand=True,
+    )
+
+
+def make_segmented_pill(label: str, active: bool, active_bg: str, on_click):
+    return ft.Container(
+        content=ft.Text(
+            label,
+            size=12,
+            weight=ft.FontWeight.BOLD if active else ft.FontWeight.W_500,
+            color="#FFFFFF" if active else "#94A3B8",
+            max_lines=1,
+            text_align=ft.TextAlign.CENTER,
+        ),
+        bgcolor=active_bg if active else "transparent",
+        border_radius=9,
+        padding=ft.Padding.symmetric(horizontal=12, vertical=7),
+        alignment=ft.Alignment(0, 0),
+        on_click=on_click,
+        ink=True,
     )
 
 
@@ -1238,7 +1258,7 @@ def main(page: ft.Page):
 
     page.title = "六合客户系统"
     page.theme_mode = ft.ThemeMode.DARK
-    page.bgcolor = "#0B0F17"
+    page.bgcolor = "#0A0E17"
     page.padding = 0
 
     file_picker = ft.FilePicker()
@@ -1263,6 +1283,7 @@ def main(page: ft.Page):
         "board_cust": "全部",
         "board_subtab": 0,         # 0:实盘跟踪与挂单 1:客户汇总与月历
         "board_month": datetime.date.today().strftime("%Y-%m"),
+        "board_month_locked": False,
         "pnl_span": "30",          # 7 / 15 / 30 / 90 / all
         "pnl_scope": "cur_lot",    # cur_lot / all_lot
         "pnl_cust": "全部",
@@ -1376,7 +1397,7 @@ def main(page: ft.Page):
 
         odds_field = ft.TextField(
             value=str(cur_odds_int),
-            width=58,
+            width=54,
             height=34,
             text_align=ft.TextAlign.CENTER,
             border_color="#10B981" if is_odds_locked else "#F59E0B",
@@ -1425,12 +1446,29 @@ def main(page: ft.Page):
         odds_field.on_submit = lambda e: lock_odds_value(e.control.value)
         lock_btn.on_click = on_toggle_lock
 
-        def on_source_change(e):
-            state["source"] = e.control.value
+        def switch_source(src: str):
+            if state["source"] == src:
+                return
+            state["source"] = src
             state["pool_page"] = 0
             if state["auto_sync"]:
                 run_sync_and_settle(show_toast=False)
             render_view()
+
+        source_switcher = ft.Container(
+            content=ft.Row(
+                [
+                    make_segmented_pill("澳门彩", state["source"] == "am", "#2563EB", lambda _: switch_source("am")),
+                    make_segmented_pill("香港彩", state["source"] == "hk", "#059669", lambda _: switch_source("hk")),
+                ],
+                spacing=2,
+                tight=True,
+            ),
+            bgcolor="#0B111C",
+            border=ft.Border.all(1, "#283548"),
+            border_radius=11,
+            padding=2,
+        )
 
         top_bar = ft.Container(
             content=ft.Column(
@@ -1450,14 +1488,7 @@ def main(page: ft.Page):
                                 ],
                                 spacing=6,
                             ),
-                            ft.Dropdown(
-                                width=124,
-                                value=state["source"],
-                                text_size=12,
-                                content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
-                                options=[ft.dropdown.Option("am", "澳门彩"), ft.dropdown.Option("hk", "香港彩")],
-                                on_select=on_source_change,
-                            ),
+                            source_switcher,
                         ],
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -1480,16 +1511,16 @@ def main(page: ft.Page):
                     ),
                     status_text,
                 ],
-                spacing=6,
+                spacing=7,
             ),
             gradient=ft.LinearGradient(
                 begin=ft.Alignment(-1, -1),
                 end=ft.Alignment(1, 1),
-                colors=["#172033", "#0F172A"],
+                colors=["#182235", "#0E1522"],
             ),
             border=ft.Border.all(1, "#1E293B"),
             border_radius=14,
-            padding=ft.Padding.symmetric(horizontal=12, vertical=9),
+            padding=ft.Padding.symmetric(horizontal=12, vertical=10),
         )
 
         # ======================================================================
@@ -1528,9 +1559,9 @@ def main(page: ft.Page):
                                     [
                                         ft.Container(
                                             content=ft.Text(f"第 {info['period_display']}", size=11, weight=ft.FontWeight.BOLD, color="#93C5FD"),
-                                            bgcolor="#1E293B",
+                                            bgcolor="#182234",
                                             border_radius=6,
-                                            padding=ft.Padding.symmetric(horizontal=7, vertical=2),
+                                            padding=ft.Padding.symmetric(horizontal=8, vertical=2),
                                         ),
                                         ft.Text(info["draw_date"], size=11, color="#64748B"),
                                     ],
@@ -1549,19 +1580,19 @@ def main(page: ft.Page):
                             ],
                             spacing=7,
                         ),
-                        bgcolor="#131922",
+                        bgcolor="#111824",
                         border=ft.Border.all(1, "#1E293B"),
-                        border_radius=12,
-                        padding=10,
+                        border_radius=14,
+                        padding=11,
                     )
                     pool_cards.append(card)
             else:
                 pool_cards.append(
                     ft.Container(
-                        content=ft.Text("暂无开奖数据，请先点击【同步官网并验奖】", size=12, color="#6B7280"),
-                        bgcolor="#131922",
+                        content=ft.Text("暂无开奖数据，请先点击【同步官网并验奖】", size=12, color="#64748B"),
+                        bgcolor="#111824",
                         border=ft.Border.all(1, "#1E293B"),
-                        border_radius=12,
+                        border_radius=14,
                         padding=20,
                         alignment=ft.Alignment(0, 0),
                     )
@@ -1583,6 +1614,22 @@ def main(page: ft.Page):
                 on_change=lambda e: state.update({"auto_sync": e.control.value}),
             )
 
+            size_pills = ft.Container(
+                content=ft.Row(
+                    [
+                        make_segmented_pill("50", state["pool_size"] == 50, "#2563EB", lambda _: (state.update({"pool_size": 50, "pool_page": 0}), render_view())),
+                        make_segmented_pill("100", state["pool_size"] == 100, "#2563EB", lambda _: (state.update({"pool_size": 100, "pool_page": 0}), render_view())),
+                        make_segmented_pill("500", state["pool_size"] == 500, "#2563EB", lambda _: (state.update({"pool_size": 500, "pool_page": 0}), render_view())),
+                    ],
+                    spacing=2,
+                    tight=True,
+                ),
+                bgcolor="#0D131D",
+                border=ft.Border.all(1, "#283548"),
+                border_radius=10,
+                padding=2,
+            )
+
             return ft.Column(
                 [
                     ft.Container(
@@ -1598,29 +1645,12 @@ def main(page: ft.Page):
                             ],
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         ),
-                        bgcolor="#131922",
+                        bgcolor="#111824",
                         border=ft.Border.all(1, "#1E293B"),
-                        border_radius=12,
+                        border_radius=14,
                         padding=ft.Padding.symmetric(horizontal=12, vertical=6),
                     ),
-                    ft.Row(
-                        [
-                            make_section_header("🗄️ 全量数据池", "#10B981", f"共 {total_pool} 期"),
-                            ft.Dropdown(
-                                width=120,
-                                value=str(state["pool_size"]),
-                                text_size=12,
-                                content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
-                                options=[
-                                    ft.dropdown.Option("50", "50/页"),
-                                    ft.dropdown.Option("100", "100/页"),
-                                    ft.dropdown.Option("500", "500/页"),
-                                ],
-                                on_select=lambda e: (state.update({"pool_size": int(e.control.value), "pool_page": 0}), render_view()),
-                            ),
-                        ],
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                    ),
+                    make_section_header("🗄️ 全量数据池", "#10B981", f"{total_pool} 期", right_action=size_pills),
                     ft.Row(
                         [
                             search_tf,
@@ -1642,7 +1672,7 @@ def main(page: ft.Page):
                     ft.Container(height=12),
                 ],
                 scroll=ft.ScrollMode.AUTO,
-                spacing=8,
+                spacing=9,
             )
 
         # ======================================================================
@@ -1746,8 +1776,8 @@ def main(page: ft.Page):
                 sel = state["selected_zodiacs"]
                 if z in sel:
                     sel.remove(z)
-                    zod_tile_refs[z].bgcolor = "#0F172A"
-                    zod_tile_refs[z].border = ft.Border.all(1, "#334155")
+                    zod_tile_refs[z].bgcolor = "#0D131D"
+                    zod_tile_refs[z].border = ft.Border.all(1, "#283548")
                 else:
                     sel.append(z)
                     zod_tile_refs[z].bgcolor = "#1E3A8A"
@@ -1782,8 +1812,8 @@ def main(page: ft.Page):
                         ),
                         height=56,
                         expand=True,
-                        bgcolor="#1E3A8A" if is_sel else "#0F172A",
-                        border=ft.Border.all(2, "#60A5FA") if is_sel else ft.Border.all(1, "#334155"),
+                        bgcolor="#1E3A8A" if is_sel else "#0D131D",
+                        border=ft.Border.all(2, "#60A5FA") if is_sel else ft.Border.all(1, "#283548"),
                         border_radius=10,
                         alignment=ft.Alignment(0, 0),
                         on_click=lambda _, zz=z: toggle_zodiac(zz),
@@ -1800,8 +1830,8 @@ def main(page: ft.Page):
             def clear_zodiacs(_):
                 state["selected_zodiacs"] = []
                 for z, bx in zod_tile_refs.items():
-                    bx.bgcolor = "#0F172A"
-                    bx.border = ft.Border.all(1, "#334155")
+                    bx.bgcolor = "#0D131D"
+                    bx.border = ft.Border.all(1, "#283548")
                 refresh_zod_summary()
                 page.update()
 
@@ -1880,20 +1910,20 @@ def main(page: ft.Page):
                             ],
                             spacing=6,
                         ),
-                        ft.Container(content=zod_summary, bgcolor="#0F172A", padding=8, border_radius=8),
+                        ft.Container(content=zod_summary, bgcolor="#0D131D", border=ft.Border.all(1, "#1E293B"), padding=9, border_radius=10),
                         ft.Button(
                             content=ft.Text("📥 生肖投注提交至【实战看板】", size=13, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
                             bgcolor="#2563EB",
-                            height=40,
+                            height=42,
                             on_click=on_submit_zodiac,
                         ),
                     ],
-                    spacing=8,
+                    spacing=9,
                 ),
-                bgcolor="#131922",
+                bgcolor="#111824",
                 border=ft.Border.all(1, "#1E293B"),
-                border_radius=12,
-                padding=10,
+                border_radius=14,
+                padding=12,
             )
 
             # ---------- 49个号码盘 (质感圆球) ----------
@@ -2054,20 +2084,20 @@ def main(page: ft.Page):
                             ],
                             spacing=6,
                         ),
-                        ft.Container(content=num_summary, bgcolor="#0F172A", padding=8, border_radius=8),
+                        ft.Container(content=num_summary, bgcolor="#0D131D", border=ft.Border.all(1, "#1E293B"), padding=9, border_radius=10),
                         ft.Button(
                             content=ft.Text("📥 号码投注提交至【实战看板】", size=13, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
                             bgcolor="#059669",
-                            height=40,
+                            height=42,
                             on_click=on_submit_numbers,
                         ),
                     ],
-                    spacing=8,
+                    spacing=9,
                 ),
-                bgcolor="#131922",
+                bgcolor="#111824",
                 border=ft.Border.all(1, "#1E293B"),
-                border_radius=12,
-                padding=10,
+                border_radius=14,
+                padding=12,
             )
 
             return ft.Column(
@@ -2097,10 +2127,10 @@ def main(page: ft.Page):
                             ],
                             spacing=8,
                         ),
-                        bgcolor="#131922",
-                        border=ft.Border.all(1, "#334155"),
-                        border_radius=12,
-                        padding=10,
+                        bgcolor="#111824",
+                        border=ft.Border.all(1, "#283548"),
+                        border_radius=14,
+                        padding=12,
                     ),
                     zodiac_panel,
                     number_panel,
@@ -2198,7 +2228,7 @@ def main(page: ft.Page):
                             ),
                             ft.Row([make_labeled_control("下期期数", prd_tf), make_labeled_control("修正投注倍率", mult_tf)], spacing=8),
                             ft.Row([make_labeled_control("单码金额", amt_tf), make_labeled_control("赔率", ods_tf)], spacing=8),
-                            ft.Container(content=calc_preview, bgcolor="#0F172A", padding=8, border_radius=8),
+                            ft.Container(content=calc_preview, bgcolor="#0D131D", padding=8, border_radius=8),
                         ],
                         tight=True,
                         spacing=6,
@@ -2301,7 +2331,7 @@ def main(page: ft.Page):
                             ft.Text(stage_note, size=11, color="#FBBF24"),
                             ft.Row([make_labeled_control("当期期数", prd_tf), make_labeled_control("修正倍率", mult_tf)], spacing=8),
                             ft.Row([make_labeled_control("单码金额", amt_tf), make_labeled_control("赔率", ods_tf)], spacing=8),
-                            ft.Container(content=calc_preview, bgcolor="#0F172A", padding=8, border_radius=8),
+                            ft.Container(content=calc_preview, bgcolor="#0D131D", padding=8, border_radius=8),
                         ],
                         tight=True,
                         spacing=6,
@@ -2459,126 +2489,208 @@ def main(page: ft.Page):
                 )
 
             sub_idx = state["board_subtab"]
-            sub_switcher = ft.Row(
-                [
-                    ft.Button(
-                        content=ft.Text("📌 实盘跟踪与挂单", size=12, weight=ft.FontWeight.BOLD, color="white", max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
-                        bgcolor="#2563EB" if sub_idx == 0 else "#1E293B",
-                        height=40,
-                        expand=True,
-                        on_click=lambda _: (state.update({"board_subtab": 0}), render_view()),
-                    ),
-                    ft.Button(
-                        content=ft.Text("📑 客户汇总与月历", size=12, weight=ft.FontWeight.BOLD, color="white", max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
-                        bgcolor="#059669" if sub_idx == 1 else "#1E293B",
-                        height=40,
-                        expand=True,
-                        on_click=lambda _: (state.update({"board_subtab": 1}), render_view()),
-                    ),
-                ],
-                spacing=8,
+            sub_switcher = ft.Container(
+                content=ft.Row(
+                    [
+                        ft.Container(
+                            content=ft.Text("📌 实盘跟踪与挂单", size=13, weight=ft.FontWeight.BOLD, color="white" if sub_idx == 0 else "#94A3B8", max_lines=1),
+                            bgcolor="#2563EB" if sub_idx == 0 else "transparent",
+                            border_radius=10,
+                            height=38,
+                            expand=True,
+                            alignment=ft.Alignment(0, 0),
+                            on_click=lambda _: (state.update({"board_subtab": 0}), render_view()),
+                            ink=True,
+                        ),
+                        ft.Container(
+                            content=ft.Text("📑 客户汇总与月历", size=13, weight=ft.FontWeight.BOLD, color="white" if sub_idx == 1 else "#94A3B8", max_lines=1),
+                            bgcolor="#059669" if sub_idx == 1 else "transparent",
+                            border_radius=10,
+                            height=38,
+                            expand=True,
+                            alignment=ft.Alignment(0, 0),
+                            on_click=lambda _: (state.update({"board_subtab": 1}), render_view()),
+                            ink=True,
+                        ),
+                    ],
+                    spacing=4,
+                ),
+                bgcolor="#0D131D",
+                border=ft.Border.all(1, "#1E293B"),
+                border_radius=12,
+                padding=3,
             )
 
             sub_sections = []
             if sub_idx == 0:
-                pending_rows = []
-                for d in pending_d:
-                    cat_lbl = f"特肖({d['unit_count']}码)" if d["bet_category"] == "zodiac" else f"特码({d['unit_count']}码)"
-                    del_btn = ft.Button(
-                        "删除",
-                        bgcolor="#DC2626",
-                        color="white",
-                        height=30,
-                        on_click=lambda _, row=d: confirm_delete_detail(row),
-                    )
-                    pending_rows.append([
-                        f"#{d['task_id']}-S{d['stage_no']}",
-                        d["customer_name"],
-                        f"{'澳' if d['lottery_type']=='am' else '港'}·{cat_lbl}",
-                        f"第{d['target_period']}期",
-                        format_targets(d["targets_json"], 14),
-                        f"{float(d['base_amount']):g}×{float(d['multiplier']):g}倍",
-                        f"{float(d['total_stake']):,.0f}元",
-                        del_btn,
-                    ])
-
                 active_tasks = [
                     t for t in filtered_tasks
                     if t["status"] in ("active_pending", "awaiting_confirm", "won_pending_archive")
                 ]
-                track_rows = []
+
+                track_cards = []
                 for t in active_tasks:
+                    lot_lbl = "澳门" if t["lottery_type"] == "am" else "香港"
                     cat_lbl = f"特肖({t['unit_count']}码)" if t["bet_category"] == "zodiac" else f"特码({t['unit_count']}码)"
                     t_status = t["status"]
+                    targets_full = format_targets(t["targets_json"], 28)
+
                     if t_status == "won_pending_archive":
-                        st_badge = make_status_pill(f"已中奖(派{float(t['total_payout']):,.0f}元)", "#10B981", "#064E3B")
-                        act_row = ft.Row(
-                            [
-                                ft.Button(
-                                    content=ft.Text("中奖归档", size=11, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
-                                    bgcolor="#059669",
-                                    height=30,
-                                    on_click=lambda _, tk=t: (
-                                        LedgerDatabase.archive_won_task(int(tk["id"])),
-                                        notify(f"🏆 任务 #{tk['id']} 已中奖归档，并自动清除该项挂单", "#10B981"),
-                                        render_view(),
-                                    ),
+                        st_badge = make_status_pill(f"🎉 已中奖 · 派{float(t['total_payout']):,.0f}元", "#10B981", "#064E3B")
+                        accent_border = "#059669"
+                        btns = [
+                            ft.Button(
+                                content=ft.Text("🏆 中奖归档", size=12, weight=ft.FontWeight.BOLD, color="white", max_lines=1),
+                                bgcolor="#059669",
+                                height=32,
+                                on_click=lambda _, tk=t: (
+                                    LedgerDatabase.archive_won_task(int(tk["id"])),
+                                    notify(f"🏆 任务 #{tk['id']} 已中奖归档，并自动清除该项挂单", "#10B981"),
+                                    render_view(),
                                 ),
-                            ],
-                            spacing=4,
-                        )
+                            ),
+                        ]
                     elif t_status == "awaiting_confirm":
-                        st_badge = make_status_pill(f"第{t['current_stage']}期未中·待确认", "#F59E0B", "#451A03")
-                        act_row = ft.Row(
-                            [
-                                ft.Button(
-                                    "确认下期",
-                                    bgcolor="#059669",
-                                    color="white",
-                                    height=30,
-                                    on_click=lambda _, tk=t: open_chase_confirm_dialog(tk),
-                                ),
-                                ft.Button(
-                                    "删除",
-                                    bgcolor="#DC2626",
-                                    color="white",
-                                    height=30,
-                                    on_click=lambda _, tk=t: confirm_delete_task(tk),
-                                ),
-                            ],
-                            spacing=4,
-                        )
+                        st_badge = make_status_pill(f"第{t['current_stage']}期未中 · 待确认", "#F59E0B", "#451A03")
+                        accent_border = "#B45309"
+                        btns = [
+                            ft.Button("确认下期", bgcolor="#059669", color="white", height=32, on_click=lambda _, tk=t: open_chase_confirm_dialog(tk)),
+                            ft.Button("删除", bgcolor="#DC2626", color="white", height=32, on_click=lambda _, tk=t: confirm_delete_task(tk)),
+                        ]
                     else:
-                        st_badge = make_status_pill(f"第{t['current_stage']}期·待开奖", "#60A5FA", "#172554")
-                        act_row = ft.Row(
-                            [
-                                ft.Button(
-                                    "确认/调倍",
-                                    bgcolor="#2563EB",
-                                    color="white",
-                                    height=30,
-                                    on_click=lambda _, tk=t: open_chase_confirm_dialog(tk),
-                                ),
-                                ft.Button(
-                                    "删除",
-                                    bgcolor="#DC2626",
-                                    color="white",
-                                    height=30,
-                                    on_click=lambda _, tk=t: confirm_delete_task(tk),
-                                ),
-                            ],
-                            spacing=4,
+                        st_badge = make_status_pill(f"第{t['current_stage']}期 · 待开奖", "#60A5FA", "#172554")
+                        accent_border = "#1E293B"
+                        btns = [
+                            ft.Button("确认/调倍", bgcolor="#2563EB", color="white", height=32, on_click=lambda _, tk=t: open_chase_confirm_dialog(tk)),
+                            ft.Button("删除", bgcolor="#DC2626", color="white", height=32, on_click=lambda _, tk=t: confirm_delete_task(tk)),
+                        ]
+
+                    track_cards.append(
+                        ft.Container(
+                            content=ft.Column(
+                                [
+                                    ft.Row(
+                                        [
+                                            ft.Row(
+                                                [
+                                                    ft.Text(f"#{t['id']}", size=12, weight=ft.FontWeight.BOLD, color="#60A5FA"),
+                                                    ft.Text(t["customer_name"], size=14, weight=ft.FontWeight.BOLD, color="#F8FAFC"),
+                                                    ft.Container(
+                                                        content=ft.Text(f"{lot_lbl}·{cat_lbl}", size=10, color="#CBD5E1"),
+                                                        bgcolor="#1E293B",
+                                                        border_radius=6,
+                                                        padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+                                                    ),
+                                                ],
+                                                spacing=6,
+                                            ),
+                                            st_badge,
+                                        ],
+                                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                    ),
+                                    ft.Row(
+                                        [
+                                            ft.Text(f"目标：{targets_full}", size=12, color="#CBD5E1", expand=True),
+                                            ft.Text(f"第{t['current_period']}期 · 累计 {float(t['total_cost']):,.0f}元", size=12, weight=ft.FontWeight.BOLD, color="#FBBF24"),
+                                        ],
+                                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                    ),
+                                    ft.Row(btns, alignment=ft.MainAxisAlignment.END, spacing=8),
+                                ],
+                                spacing=7,
+                            ),
+                            bgcolor="#111824",
+                            border=ft.Border.all(1, accent_border),
+                            border_radius=12,
+                            padding=11,
                         )
-                    track_rows.append([
-                        f"#{t['id']}",
-                        t["customer_name"],
-                        f"{'澳' if t['lottery_type']=='am' else '港'}·{cat_lbl}",
-                        format_targets(t["targets_json"], 14),
-                        f"第{t['current_stage']}期({t['current_period']})",
-                        f"{float(t['total_cost']):,.0f}元",
-                        st_badge,
-                        act_row,
-                    ])
+                    )
+                if not track_cards:
+                    track_cards.append(
+                        ft.Container(
+                            content=ft.Text("暂无进行中或待归档的实盘任务", size=12, color="#64748B"),
+                            bgcolor="#111824",
+                            border=ft.Border.all(1, "#1E293B"),
+                            border_radius=12,
+                            padding=18,
+                            alignment=ft.Alignment(0, 0),
+                        )
+                    )
+
+                pending_cards = []
+                for d in pending_d:
+                    lot_lbl = "澳门" if d["lottery_type"] == "am" else "香港"
+                    cat_lbl = f"特肖({d['unit_count']}码)" if d["bet_category"] == "zodiac" else f"特码({d['unit_count']}码)"
+                    pending_cards.append(
+                        ft.Container(
+                            content=ft.Column(
+                                [
+                                    ft.Row(
+                                        [
+                                            ft.Row(
+                                                [
+                                                    ft.Text(f"#{d['task_id']}-S{d['stage_no']}", size=12, weight=ft.FontWeight.BOLD, color="#A78BFA"),
+                                                    ft.Text(d["customer_name"], size=14, weight=ft.FontWeight.BOLD, color="#F8FAFC"),
+                                                    ft.Container(
+                                                        content=ft.Text(f"{lot_lbl}·{cat_lbl}", size=10, color="#CBD5E1"),
+                                                        bgcolor="#1E293B",
+                                                        border_radius=6,
+                                                        padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+                                                    ),
+                                                ],
+                                                spacing=6,
+                                            ),
+                                            ft.Text(f"第{d['target_period']}期", size=12, weight=ft.FontWeight.BOLD, color="#60A5FA"),
+                                        ],
+                                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                    ),
+                                    ft.Row(
+                                        [
+                                            ft.Column(
+                                                [
+                                                    ft.Text(f"投注：{format_targets(d['targets_json'], 26)}", size=12, color="#CBD5E1"),
+                                                    ft.Text(
+                                                        f"单码 {float(d['base_amount']):g}元 × {float(d['multiplier']):g}倍  |  总额 {float(d['total_stake']):,.0f}元",
+                                                        size=12,
+                                                        weight=ft.FontWeight.BOLD,
+                                                        color="#FBBF24",
+                                                    ),
+                                                ],
+                                                spacing=2,
+                                                expand=True,
+                                            ),
+                                            ft.Button(
+                                                "删除",
+                                                bgcolor="#DC2626",
+                                                color="white",
+                                                height=32,
+                                                on_click=lambda _, row=d: confirm_delete_detail(row),
+                                            ),
+                                        ],
+                                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                    ),
+                                ],
+                                spacing=6,
+                            ),
+                            bgcolor="#111824",
+                            border=ft.Border.all(1, "#1E293B"),
+                            border_radius=12,
+                            padding=11,
+                        )
+                    )
+                if not pending_cards:
+                    pending_cards.append(
+                        ft.Container(
+                            content=ft.Text("当前无待开奖挂单", size=12, color="#64748B"),
+                            bgcolor="#111824",
+                            border=ft.Border.all(1, "#1E293B"),
+                            border_radius=12,
+                            padding=18,
+                            alignment=ft.Alignment(0, 0),
+                        )
+                    )
 
                 sub_sections = [
                     make_section_header("📊 全周期投注汇总", "#60A5FA", "已结与挂单分离"),
@@ -2592,11 +2704,7 @@ def main(page: ft.Page):
                             disabled=not active_tasks,
                         ),
                     ),
-                    make_table(
-                        ["任务号", "客户", "彩种玩法", "目标", "当前进度", "累计投入", "状态", "操作"],
-                        track_rows,
-                        "暂无进行中或待归档的实盘任务",
-                    ),
+                    *track_cards,
                     make_section_header(
                         "📌 当期挂单明细（待开奖）",
                         "#A78BFA",
@@ -2606,11 +2714,7 @@ def main(page: ft.Page):
                             disabled=not pending_d,
                         ),
                     ),
-                    make_table(
-                        ["流水号", "客户", "彩种玩法", "目标期数", "投注内容", "注额×倍率", "当期总额", "操作"],
-                        pending_rows,
-                        "当前无待开奖挂单",
-                    ),
+                    *pending_cards,
                 ]
             else:
                 cust_agg = {}
@@ -2635,24 +2739,23 @@ def main(page: ft.Page):
                     wr = (ca["won"] / ca["settled"] * 100) if ca["settled"] else 0.0
                     cust_sum_rows.append([
                         cn,
-                        f"{ca['cnt']}笔",
-                        f"{ca['stake']:,.0f}元",
-                        f"{ca['payout']:,.0f}元",
-                        ft.Text(f"{c_net:+,.0f}元", size=12, weight=ft.FontWeight.BOLD, color="#10B981" if c_net >= 0 else "#EF4444"),
-                        f"{wr:.1f}%",
-                        f"{ca['pending']:,.0f}元",
+                        f"{ca['cnt']}",
+                        f"{ca['stake']:,.0f}",
+                        f"{ca['payout']:,.0f}",
+                        ft.Text(f"{c_net:+,.0f}", size=12, weight=ft.FontWeight.BOLD, color="#10B981" if c_net >= 0 else "#EF4444"),
+                        f"{wr:.0f}%",
+                        f"{ca['pending']:,.0f}",
                     ])
 
-                avail_months = sorted(
+                months_with_data = sorted(
                     {normalize_date_str(d["draw_date"] or d["created_at"])[:7] for d in filtered_details if (d["draw_date"] or d["created_at"])},
                     reverse=True,
                 )
                 cur_m = datetime.date.today().strftime("%Y-%m")
-                if not avail_months:
-                    avail_months = [cur_m]
-                elif cur_m not in avail_months:
-                    avail_months.append(cur_m)
-                    avail_months = sorted(set(avail_months), reverse=True)
+                if not state["board_month_locked"] and months_with_data and state["board_month"] not in months_with_data:
+                    state["board_month"] = months_with_data[0]
+
+                avail_months = sorted(set(months_with_data + [cur_m]), reverse=True)
                 if state["board_month"] not in avail_months:
                     state["board_month"] = avail_months[0]
 
@@ -2681,21 +2784,21 @@ def main(page: ft.Page):
                     cm = cal_map[dt_k]
                     d_net = cm["payout"] - cm["stake"]
                     cal_rows.append([
-                        dt_k,
-                        f"{cm['cnt']}笔",
-                        f"{cm['stake']:,.0f}元",
-                        f"{cm['payout']:,.0f}元",
-                        ft.Text(f"{d_net:+,.0f}元", size=12, weight=ft.FontWeight.BOLD, color="#10B981" if d_net >= 0 else "#EF4444"),
-                        f"{cm['pending']:,.0f}元",
+                        dt_k[5:],  # 显示 MM-DD 更简洁紧凑
+                        f"{cm['cnt']}",
+                        f"{cm['stake']:,.0f}",
+                        f"{cm['payout']:,.0f}",
+                        ft.Text(f"{d_net:+,.0f}", size=12, weight=ft.FontWeight.BOLD, color="#10B981" if d_net >= 0 else "#EF4444"),
+                        f"{cm['pending']:,.0f}",
                     ])
+                m_net = m_payout - m_stake
                 if cal_rows:
-                    m_net = m_payout - m_stake
                     cal_rows.append([
-                        ft.Text("本月合计", size=12, weight=ft.FontWeight.BOLD, color="#FBBF24"),
-                        f"{m_cnt}笔",
-                        f"{m_stake:,.0f}元",
-                        f"{m_payout:,.0f}元",
-                        ft.Text(f"{m_net:+,.0f}元", size=12, weight=ft.FontWeight.BOLD, color="#10B981" if m_net >= 0 else "#EF4444"),
+                        ft.Text("合计", size=12, weight=ft.FontWeight.BOLD, color="#FBBF24"),
+                        f"{m_cnt}",
+                        f"{m_stake:,.0f}",
+                        f"{m_payout:,.0f}",
+                        ft.Text(f"{m_net:+,.0f}", size=12, weight=ft.FontWeight.BOLD, color="#10B981" if m_net >= 0 else "#EF4444"),
                         "—",
                     ])
 
@@ -2787,11 +2890,44 @@ def main(page: ft.Page):
                     gradient=ft.LinearGradient(
                         begin=ft.Alignment(-1, -1),
                         end=ft.Alignment(1, 1),
-                        colors=["#0F2420", "#131922"],
+                        colors=["#0F2420", "#111824"],
                     ),
                     border=ft.Border.all(1, "#065F46"),
-                    border_radius=12,
+                    border_radius=14,
                     padding=12,
+                )
+
+                month_bar = ft.Container(
+                    content=ft.Row(
+                        [
+                            ft.Row(
+                                [
+                                    ft.Text("选择月份:", size=12, color="#94A3B8", weight=ft.FontWeight.BOLD),
+                                    ft.Dropdown(
+                                        width=150,
+                                        value=state["board_month"],
+                                        text_size=13,
+                                        content_padding=ft.Padding.symmetric(horizontal=12, vertical=4),
+                                        options=[ft.dropdown.Option(m, m) for m in avail_months],
+                                        on_select=lambda e: (state.update({"board_month": e.control.value, "board_month_locked": True}), render_view()),
+                                    ),
+                                ],
+                                spacing=8,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            ),
+                            make_status_pill(
+                                f"月净利 {m_net:+,.0f}元",
+                                "#10B981" if m_net >= 0 else "#EF4444",
+                                "#064E3B" if m_net >= 0 else "#450A0A",
+                            ),
+                        ],
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    bgcolor="#111824",
+                    border=ft.Border.all(1, "#1E293B"),
+                    border_radius=12,
+                    padding=ft.Padding.symmetric(horizontal=10, vertical=6),
                 )
 
                 sub_sections = [
@@ -2805,43 +2941,32 @@ def main(page: ft.Page):
                         ),
                     ),
                     make_table(
-                        ["客户", "总单数", "已结投入", "总派彩", "客户净盈亏", "胜率", "在途挂单"],
+                        ["客户", "单数", "已结投", "派彩", "净盈亏", "胜率", "在途"],
                         cust_sum_rows,
                         "暂无客户投注数据",
+                        fit_width=True,
+                        col_spacing=8,
                     ),
-                    ft.Row(
-                        [
-                            make_section_header("📅 客户月历汇总", "#10B981"),
-                            ft.Row(
-                                [
-                                    ft.Dropdown(
-                                        width=114,
-                                        value=state["board_month"],
-                                        text_size=12,
-                                        content_padding=ft.Padding.symmetric(horizontal=8, vertical=4),
-                                        options=[ft.dropdown.Option(m, m) for m in avail_months],
-                                        on_select=lambda e: (state.update({"board_month": e.control.value}), render_view()),
-                                    ),
-                                    make_clear_pill(
-                                        lambda _: confirm_batch_clear_details(
-                                            month_details,
-                                            "客户月历汇总",
-                                            f"月份：{state['board_month']}",
-                                        ),
-                                        disabled=not month_details,
-                                    ),
-                                ],
-                                spacing=6,
-                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    make_section_header(
+                        "📅 客户月历汇总",
+                        "#10B981",
+                        f"{m_cnt} 笔",
+                        right_action=make_clear_pill(
+                            lambda _: confirm_batch_clear_details(
+                                month_details,
+                                "客户月历汇总",
+                                f"月份：{state['board_month']}",
                             ),
-                        ],
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            disabled=not month_details,
+                        ),
                     ),
+                    month_bar,
                     make_table(
-                        ["日期", "注单数", "已结投入", "派彩", "当日净盈亏", "在途挂单"],
+                        ["日期", "单数", "已结投", "派彩", "净盈亏", "在途"],
                         cal_rows,
                         f"{state['board_month']} 暂无记录",
+                        fit_width=True,
+                        col_spacing=8,
                     ),
                     make_section_header(
                         "📑 客户投注明细表",
@@ -2875,7 +3000,7 @@ def main(page: ft.Page):
                                             ft.dropdown.Option("cur_lot", "当前彩种"),
                                             ft.dropdown.Option("all_lot", "全彩种(澳+港)"),
                                         ],
-                                        on_select=lambda e: (state.update({"board_scope": e.control.value}), render_view()),
+                                        on_select=lambda e: (state.update({"board_scope": e.control.value, "board_month_locked": False}), render_view()),
                                     ),
                                 ),
                                 make_labeled_control(
@@ -2885,7 +3010,7 @@ def main(page: ft.Page):
                                         text_size=12,
                                         content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
                                         options=[ft.dropdown.Option(c, c) for c in cust_opts],
-                                        on_select=lambda e: (state.update({"board_cust": e.control.value}), render_view()),
+                                        on_select=lambda e: (state.update({"board_cust": e.control.value, "board_month_locked": False}), render_view()),
                                     ),
                                 ),
                             ],
@@ -2906,10 +3031,10 @@ def main(page: ft.Page):
                     ],
                     spacing=8,
                 ),
-                bgcolor="#131922",
+                bgcolor="#111824",
                 border=ft.Border.all(1, "#1E293B"),
-                border_radius=12,
-                padding=10,
+                border_radius=14,
+                padding=11,
             )
 
             return ft.Column(
@@ -2999,10 +3124,10 @@ def main(page: ft.Page):
                     ],
                     spacing=8,
                 ),
-                bgcolor="#131922",
+                bgcolor="#111824",
                 border=ft.Border.all(1, "#1E293B"),
-                border_radius=12,
-                padding=10,
+                border_radius=14,
+                padding=11,
             )
 
             kpi_row = ft.Column(
@@ -3030,14 +3155,14 @@ def main(page: ft.Page):
                     content=ft.Column(
                         [
                             ft.Text(title, size=12, weight=ft.FontWeight.BOLD, color=col),
-                            ft.Text(desc, size=12, color="#E5E7EB"),
+                            ft.Text(desc, size=12, color="#E2E8F0"),
                         ],
                         spacing=3,
                     ),
-                    bgcolor="#131922",
+                    bgcolor="#111824",
                     border=ft.Border.all(1, col),
-                    border_radius=10,
-                    padding=10,
+                    border_radius=12,
+                    padding=11,
                 )
                 for title, desc, col in ai["insights"]
             ]
@@ -3156,7 +3281,7 @@ def main(page: ft.Page):
         page.controls.clear()
         page.navigation_bar = ft.NavigationBar(
             selected_index=state["tab_idx"],
-            bgcolor="#0F172A",
+            bgcolor="#0E1522",
             indicator_color="#1D4ED8",
             on_change=lambda e: (state.update({"tab_idx": int(e.control.selected_index)}), render_view()),
             destinations=[
