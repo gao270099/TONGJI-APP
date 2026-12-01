@@ -17,7 +17,6 @@ _DATA_DIR = os.getenv("FLET_APP_STORAGE_DATA") or os.getcwd()
 os.makedirs(_DATA_DIR, exist_ok=True)
 DB_PATH = os.path.join(_DATA_DIR, "lotto_ledger.db")
 
-# 3D 立体卡片多层阴影（顶部微高光 + 底部深投影）
 CARD_SHADOW = [
     ft.BoxShadow(spread_radius=0, blur_radius=14, color="#73000000", offset=ft.Offset(0, 6)),
     ft.BoxShadow(spread_radius=0, blur_radius=1, color="#1FFFFFFF", offset=ft.Offset(0, -1)),
@@ -917,8 +916,85 @@ class LedgerDatabase:
 
 
 # ==============================================================================
-# 4. 通用 UI 组件（简洁、立体、紧凑高质感）
+# 4. 通用 UI 组件（统一等高下拉框、精致按钮、3D立体卡片）
 # ==============================================================================
+def make_select_box(
+    value_key,
+    options: list,
+    on_select_val,
+    hint: str = "请选择",
+    width: int = None,
+    height: int = 36,
+    expand: bool = False,
+):
+    """
+    定制级等高下拉选择器（基于 Flet 1.x PopupMenuButton）：
+    - 彻底解决 Material 3 Dropdown 无法缩高、与 TextField 高度不一致、文字裁剪的问题
+    - options: [(key, label), ...]
+    """
+    label_map = {k: lbl for k, lbl in options}
+    is_empty = value_key is None or value_key == "" or value_key not in label_map
+    cur_lbl = hint if is_empty else label_map[value_key]
+
+    trigger = ft.Container(
+        content=ft.Row(
+            [
+                ft.Text(
+                    cur_lbl,
+                    size=12,
+                    color="#64748B" if is_empty else "#F1F5F9",
+                    max_lines=1,
+                    overflow=ft.TextOverflow.ELLIPSIS,
+                    expand=True,
+                ),
+                ft.Icon(ft.Icons.ARROW_DROP_DOWN, size=18, color="#94A3B8"),
+            ],
+            spacing=4,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        width=width,
+        height=height,
+        bgcolor="#0D131D",
+        border=ft.Border.all(1, "#334155"),
+        border_radius=8,
+        padding=ft.Padding.symmetric(horizontal=10, vertical=0),
+        alignment=ft.Alignment(-1, 0),
+    )
+
+    menu_items = [
+        ft.PopupMenuItem(
+            content=ft.Row(
+                [
+                    ft.Icon(
+                        ft.Icons.CHECK if k == value_key else ft.Icons.CIRCLE_OUTLINED,
+                        size=13,
+                        color="#10B981" if k == value_key else "#475569",
+                    ),
+                    ft.Text(
+                        lbl,
+                        size=12,
+                        weight=ft.FontWeight.BOLD if k == value_key else ft.FontWeight.NORMAL,
+                        color="#F8FAFC" if k == value_key else "#CBD5E1",
+                    ),
+                ],
+                spacing=8,
+            ),
+            on_click=lambda _, val=k: on_select_val(val),
+        )
+        for k, lbl in options
+    ]
+    if not menu_items:
+        menu_items = [ft.PopupMenuItem(content=ft.Text("暂无可选项", size=12, color="#64748B"))]
+
+    return ft.PopupMenuButton(
+        content=trigger,
+        items=menu_items,
+        bgcolor="#182234",
+        padding=0,
+        expand=expand,
+    )
+
+
 def make_mini_btn(
     text: str,
     bg: str,
@@ -930,9 +1006,9 @@ def make_mini_btn(
     v_pad: int = 6,
     expand: bool = False,
     width: int = None,
+    height: int = None,
     disabled: bool = False,
 ):
-    """精致紧凑立体按钮，避免 Material 默认巨型按钮臃肿"""
     inner = [
         ft.Text(
             text,
@@ -950,11 +1026,12 @@ def make_mini_btn(
         content=ft.Row(inner, spacing=4, alignment=ft.MainAxisAlignment.CENTER, tight=not expand),
         bgcolor=bg if not disabled else "#182130",
         border=ft.Border.all(1, (border_col or bg) if not disabled else "#283548"),
-        border_radius=9,
-        padding=ft.Padding.symmetric(horizontal=h_pad, vertical=v_pad),
+        border_radius=8,
+        padding=ft.Padding.symmetric(horizontal=h_pad, vertical=0 if height else v_pad),
         alignment=ft.Alignment(0, 0),
         expand=expand,
         width=width,
+        height=height,
         shadow=None if disabled else BTN_SHADOW,
         on_click=None if disabled else on_click,
         ink=not disabled,
@@ -1089,6 +1166,7 @@ def make_labeled_control(label: str, ctrl: ft.Control):
             ctrl,
         ],
         spacing=4,
+        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
         expand=True,
     )
 
@@ -1330,7 +1408,7 @@ def main(page: ft.Page):
         "pnl_span": "30",          # 7 / 15 / 30 / 90 / all
         "pnl_scope": "cur_lot",    # cur_lot / all_lot
         "pnl_cust": "全部",
-        # 实战看板各栏目折叠状态（当期挂单、月历汇总、投注明细、报表导出初始折叠）
+        # 实战看板 & 周期盈利 各栏目折叠状态
         "sec_open": {
             "track": True,
             "pending": False,
@@ -1338,6 +1416,11 @@ def main(page: ft.Page):
             "calendar": False,
             "details": False,
             "export": False,
+            "profit_insights": True,
+            "profit_cust": True,
+            "profit_dim": False,
+            "profit_stage": False,
+            "profit_hot": False,
         },
     }
 
@@ -1353,7 +1436,7 @@ def main(page: ft.Page):
         border_col: str = "#273549",
         grad_colors: list = None,
     ):
-        """立体可折叠卡片：点击标题/箭头/数量徽章可随时展开收起，不影响右侧操作按钮"""
+        """立体可折叠卡片：未展开朝右(>)，下拉展开朝下(v)"""
         is_open = bool(state["sec_open"].get(sec_key, False))
         body_box = ft.Container(
             content=ft.Column(body_controls, spacing=8),
@@ -1361,7 +1444,7 @@ def main(page: ft.Page):
             padding=ft.Padding.only(top=9),
         )
         chev_icon = ft.Icon(
-            ft.Icons.KEYBOARD_ARROW_DOWN if is_open else ft.Icons.KEYBOARD_ARROW_RIGHT,
+            icon=ft.Icons.KEYBOARD_ARROW_DOWN if is_open else ft.Icons.KEYBOARD_ARROW_RIGHT,
             size=18,
             color="#94A3B8",
         )
@@ -1370,7 +1453,7 @@ def main(page: ft.Page):
             new_val = not state["sec_open"].get(sec_key, False)
             state["sec_open"][sec_key] = new_val
             body_box.visible = new_val
-            chev_icon.name = ft.Icons.KEYBOARD_ARROW_DOWN if new_val else ft.Icons.KEYBOARD_ARROW_RIGHT
+            chev_icon.icon = ft.Icons.KEYBOARD_ARROW_DOWN if new_val else ft.Icons.KEYBOARD_ARROW_RIGHT
             page.update()
 
         left_header = ft.Container(
@@ -1785,8 +1868,8 @@ def main(page: ft.Page):
                     ft.Row(
                         [
                             search_tf,
-                            make_mini_btn("筛选", "#2563EB", lambda _: (state.update({"pool_search": search_tf.value, "pool_page": 0}), render_view()), border_col="#3B82F6", v_pad=7),
-                            make_mini_btn("重置", "#334155", lambda _: (state.update({"pool_search": "", "pool_page": 0}), render_view()), border_col="#475569", v_pad=7),
+                            make_mini_btn("筛选", "#2563EB", lambda _: (state.update({"pool_search": search_tf.value, "pool_page": 0}), render_view()), border_col="#3B82F6", height=34),
+                            make_mini_btn("重置", "#334155", lambda _: (state.update({"pool_search": "", "pool_page": 0}), render_view()), border_col="#475569", height=34),
                         ],
                         spacing=6,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -1820,17 +1903,16 @@ def main(page: ft.Page):
                 hint_text="输入新客户名称 (如: 张总)",
                 height=36,
                 text_size=12,
-                content_padding=7,
+                content_padding=ft.Padding.symmetric(horizontal=10, vertical=0),
                 expand=True,
             )
-            cust_dd = ft.Dropdown(
-                value=state["selected_customer"] if state["selected_customer"] else None,
-                hint_text="选择当前投注客户",
-                options=[ft.dropdown.Option(n, n) for n in cust_names],
-                text_size=12,
-                content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
+            cust_dd = make_select_box(
+                value_key=state["selected_customer"],
+                options=[(n, n) for n in cust_names],
+                on_select_val=lambda val: (state.update({"selected_customer": val}), render_view()),
+                hint="选择当前投注客户",
+                height=36,
                 expand=True,
-                on_select=lambda e: state.update({"selected_customer": e.control.value}),
             )
 
             def on_save_customer(_):
@@ -2228,24 +2310,33 @@ def main(page: ft.Page):
                         content=ft.Column(
                             [
                                 make_section_header("👤 投注客户档案管理", "#FBBF24", f"{len(cust_names)} 位"),
-                                ft.Row(
+                                ft.Column(
                                     [
-                                        new_cust_tf,
-                                        make_mini_btn("保存客户", "#059669", on_save_customer, border_col="#10B981", v_pad=8),
-                                    ],
-                                    spacing=8,
-                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                                ),
-                                ft.Row(
-                                    [
-                                        make_labeled_control("当前投注客户", cust_dd),
-                                        ft.Container(
-                                            content=make_mini_btn("移除客户", "#991B1B", on_del_customer, border_col="#DC2626", fg="#FCA5A5", v_pad=8),
-                                            padding=ft.Padding.only(top=18),
+                                        ft.Text("新增客户", size=11, color="#94A3B8", weight=ft.FontWeight.BOLD),
+                                        ft.Row(
+                                            [
+                                                new_cust_tf,
+                                                make_mini_btn("保存客户", "#059669", on_save_customer, border_col="#10B981", width=78, height=36),
+                                            ],
+                                            spacing=8,
+                                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
                                         ),
                                     ],
-                                    spacing=8,
-                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                    spacing=4,
+                                ),
+                                ft.Column(
+                                    [
+                                        ft.Text("当前投注客户", size=11, color="#94A3B8", weight=ft.FontWeight.BOLD),
+                                        ft.Row(
+                                            [
+                                                cust_dd,
+                                                make_mini_btn("移除客户", "#991B1B", on_del_customer, border_col="#DC2626", fg="#FCA5A5", width=78, height=36),
+                                            ],
+                                            spacing=8,
+                                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                        ),
+                                    ],
+                                    spacing=4,
                                 ),
                             ],
                             spacing=8,
@@ -2964,13 +3055,12 @@ def main(page: ft.Page):
                             ft.Row(
                                 [
                                     ft.Text("月份:", size=12, color="#94A3B8", weight=ft.FontWeight.BOLD),
-                                    ft.Dropdown(
-                                        width=155,
-                                        value=state["board_month"],
-                                        text_size=12,
-                                        content_padding=ft.Padding.symmetric(horizontal=12, vertical=4),
-                                        options=[ft.dropdown.Option(m, m) for m in avail_months],
-                                        on_select=lambda e: (state.update({"board_month": e.control.value, "board_month_locked": True}), render_view()),
+                                    make_select_box(
+                                        value_key=state["board_month"],
+                                        options=[(m, m) for m in avail_months],
+                                        on_select_val=lambda val: (state.update({"board_month": val, "board_month_locked": True}), render_view()),
+                                        width=136,
+                                        height=34,
                                     ),
                                 ],
                                 spacing=8,
@@ -3084,25 +3174,22 @@ def main(page: ft.Page):
                             [
                                 make_labeled_control(
                                     "看板口径",
-                                    ft.Dropdown(
-                                        value=state["board_scope"],
-                                        text_size=12,
-                                        content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
-                                        options=[
-                                            ft.dropdown.Option("cur_lot", "当前彩种"),
-                                            ft.dropdown.Option("all_lot", "全彩种(澳+港)"),
-                                        ],
-                                        on_select=lambda e: (state.update({"board_scope": e.control.value, "board_month_locked": False}), render_view()),
+                                    make_select_box(
+                                        value_key=state["board_scope"],
+                                        options=[("cur_lot", "当前彩种"), ("all_lot", "全彩种(澳+港)")],
+                                        on_select_val=lambda val: (state.update({"board_scope": val, "board_month_locked": False}), render_view()),
+                                        height=36,
+                                        expand=True,
                                     ),
                                 ),
                                 make_labeled_control(
                                     "客户筛选",
-                                    ft.Dropdown(
-                                        value=state["board_cust"],
-                                        text_size=12,
-                                        content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
-                                        options=[ft.dropdown.Option(c, c) for c in cust_opts],
-                                        on_select=lambda e: (state.update({"board_cust": e.control.value, "board_month_locked": False}), render_view()),
+                                    make_select_box(
+                                        value_key=state["board_cust"],
+                                        options=[(c, c) for c in cust_opts],
+                                        on_select_val=lambda val: (state.update({"board_cust": val, "board_month_locked": False}), render_view()),
+                                        height=36,
+                                        expand=True,
                                     ),
                                 ),
                             ],
@@ -3143,7 +3230,7 @@ def main(page: ft.Page):
             )
 
         # ======================================================================
-        # 页面 3: 周期盈利
+        # 页面 3: 周期盈利（全模块接入立体折叠下拉卡片）
         # ======================================================================
         def build_tab_profit_ai():
             scope_lot = state["source"] if state["pnl_scope"] == "cur_lot" else "all"
@@ -3175,31 +3262,22 @@ def main(page: ft.Page):
                             [
                                 make_labeled_control(
                                     "分析周期",
-                                    ft.Dropdown(
-                                        value=state["pnl_span"],
-                                        text_size=12,
-                                        content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
-                                        options=[
-                                            ft.dropdown.Option("7", "近7天"),
-                                            ft.dropdown.Option("15", "近15天"),
-                                            ft.dropdown.Option("30", "近30天"),
-                                            ft.dropdown.Option("90", "近90天"),
-                                            ft.dropdown.Option("all", "全部周期"),
-                                        ],
-                                        on_select=lambda e: (state.update({"pnl_span": e.control.value}), render_view()),
+                                    make_select_box(
+                                        value_key=state["pnl_span"],
+                                        options=[("7", "近7天"), ("15", "近15天"), ("30", "近30天"), ("90", "近90天"), ("all", "全部周期")],
+                                        on_select_val=lambda val: (state.update({"pnl_span": val}), render_view()),
+                                        height=36,
+                                        expand=True,
                                     ),
                                 ),
                                 make_labeled_control(
                                     "数据口径",
-                                    ft.Dropdown(
-                                        value=state["pnl_scope"],
-                                        text_size=12,
-                                        content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
-                                        options=[
-                                            ft.dropdown.Option("cur_lot", "当前彩种"),
-                                            ft.dropdown.Option("all_lot", "全彩种(澳+港)"),
-                                        ],
-                                        on_select=lambda e: (state.update({"pnl_scope": e.control.value}), render_view()),
+                                    make_select_box(
+                                        value_key=state["pnl_scope"],
+                                        options=[("cur_lot", "当前彩种"), ("all_lot", "全彩种(澳+港)")],
+                                        on_select_val=lambda val: (state.update({"pnl_scope": val}), render_view()),
+                                        height=36,
+                                        expand=True,
                                     ),
                                 ),
                             ],
@@ -3207,12 +3285,12 @@ def main(page: ft.Page):
                         ),
                         make_labeled_control(
                             "指定客户",
-                            ft.Dropdown(
-                                value=state["pnl_cust"],
-                                text_size=12,
-                                content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
-                                options=[ft.dropdown.Option(c, c) for c in cust_opts],
-                                on_select=lambda e: (state.update({"pnl_cust": e.control.value}), render_view()),
+                            make_select_box(
+                                value_key=state["pnl_cust"],
+                                options=[(c, c) for c in cust_opts],
+                                on_select_val=lambda val: (state.update({"pnl_cust": val}), render_view()),
+                                height=36,
+                                expand=True,
                             ),
                         ),
                     ],
@@ -3254,11 +3332,10 @@ def main(page: ft.Page):
                         ],
                         spacing=3,
                     ),
-                    gradient=ft.LinearGradient(begin=ft.Alignment(0, -1), end=ft.Alignment(0, 1), colors=["#182233", "#101723"]),
+                    bgcolor="#0D131D",
                     border=ft.Border.all(1, col),
-                    border_radius=12,
+                    border_radius=10,
                     padding=10,
-                    shadow=CARD_SHADOW,
                 )
                 for title, desc, col in ai["insights"]
             ]
@@ -3318,32 +3395,65 @@ def main(page: ft.Page):
                 [
                     filter_card,
                     kpi_row,
-                    make_section_header("🤖 AI 多维智能诊断与风控建议", "#FBBF24"),
-                    *insight_cards,
-                    make_section_header("👤 客户盈利能力与 AI 行为画像榜", "#60A5FA", f"{len(cust_rows)} 人"),
-                    make_table(
-                        ["客户", "单数", "已结投入", "总派彩", "客户净利", "ROI", "胜率", "均倍", "最深追", "AI画像"],
-                        cust_rows,
-                        "暂无客户数据",
+                    make_collapsible_card(
+                        sec_key="profit_insights",
+                        title="🤖 AI 多维智能诊断与风控建议",
+                        accent="#FBBF24",
+                        badge_txt=f"{len(insight_cards)} 条",
+                        body_controls=insight_cards,
                     ),
-                    make_section_header("🧩 玩法维度归因分析（彩种 × 特肖/特码）", "#10B981"),
-                    make_table(
-                        ["玩法维度", "结算笔", "总投入", "总派彩", "客户净利", "胜率", "返奖率"],
-                        dim_rows,
-                        "暂无已结算玩法数据",
+                    make_collapsible_card(
+                        sec_key="profit_cust",
+                        title="👤 客户盈利能力与 AI 行为画像榜",
+                        accent="#60A5FA",
+                        badge_txt=f"{len(cust_rows)} 人",
+                        body_controls=[
+                            make_table(
+                                ["客户", "单数", "已结投入", "总派彩", "客户净利", "ROI", "胜率", "均倍", "最深追", "AI画像"],
+                                cust_rows,
+                                "暂无客户数据",
+                            ),
+                        ],
                     ),
-                    make_section_header("📈 追号轮次深度与倍投效益分析", "#A78BFA"),
-                    make_table(
-                        ["追号阶段", "结算笔", "命中率", "投入", "派彩", "客户净利"],
-                        stage_rows,
-                        "暂无追号结算数据",
+                    make_collapsible_card(
+                        sec_key="profit_dim",
+                        title="🧩 玩法维度归因分析（彩种 × 特肖/特码）",
+                        accent="#10B981",
+                        badge_txt=f"{len(dim_rows)} 项",
+                        body_controls=[
+                            make_table(
+                                ["玩法维度", "结算笔", "总投入", "总派彩", "客户净利", "胜率", "返奖率"],
+                                dim_rows,
+                                "暂无已结算玩法数据",
+                            ),
+                        ],
                     ),
-                    make_section_header("🔥 客户高频重仓目标 Top10", "#F59E0B"),
-                    make_table(
-                        ["目标(肖/码)", "被投次数", "累计投入"],
-                        hot_rows,
-                        "暂无目标统计",
-                        fit_width=True,
+                    make_collapsible_card(
+                        sec_key="profit_stage",
+                        title="📈 追号轮次深度与倍投效益分析",
+                        accent="#A78BFA",
+                        badge_txt=f"{len(stage_rows)} 档",
+                        body_controls=[
+                            make_table(
+                                ["追号阶段", "结算笔", "命中率", "投入", "派彩", "客户净利"],
+                                stage_rows,
+                                "暂无追号结算数据",
+                            ),
+                        ],
+                    ),
+                    make_collapsible_card(
+                        sec_key="profit_hot",
+                        title="🔥 客户高频重仓目标 Top10",
+                        accent="#F59E0B",
+                        badge_txt=f"{len(hot_rows)} 项",
+                        body_controls=[
+                            make_table(
+                                ["目标(肖/码)", "被投次数", "累计投入"],
+                                hot_rows,
+                                "暂无目标统计",
+                                fit_width=True,
+                            ),
+                        ],
                     ),
                     ft.Container(height=12),
                 ],
